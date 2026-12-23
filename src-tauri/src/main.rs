@@ -90,6 +90,14 @@ struct Settings {
     tts_voice: String,
     #[serde(default = "default_tts_engine")]
     tts_engine: String,
+    #[serde(default = "default_tts_mode")]
+    tts_mode: String,
+    #[serde(default = "default_kokoro_voice")]
+    kokoro_voice: String,
+    #[serde(default = "default_tts_voice")]
+    edge_voice: String,
+    #[serde(default)]
+    gaming_mode: bool,
     #[serde(default = "default_tts_vibe")]
     tts_vibe: String,
     #[serde(default)]
@@ -146,6 +154,12 @@ fn default_tts_voice() -> String {
 }
 fn default_tts_engine() -> String {
     "edge".into()
+}
+fn default_tts_mode() -> String {
+    "auto".into()
+}
+fn default_kokoro_voice() -> String {
+    "af_heart".into()
 }
 fn default_tts_vibe() -> String {
     "default".into()
@@ -282,6 +296,18 @@ fn migrate_and_normalize_settings(settings: &mut Settings) {
         settings.tts_engine = default_tts_engine();
     }
     if !matches!(
+        settings.tts_mode.as_str(),
+        "auto" | "kokoro" | "edge" | "sapi" | "piper"
+    ) {
+        settings.tts_mode = default_tts_mode();
+    }
+    if settings.kokoro_voice.trim().is_empty() {
+        settings.kokoro_voice = default_kokoro_voice();
+    }
+    if settings.edge_voice.trim().is_empty() {
+        settings.edge_voice = default_tts_voice();
+    }
+    if !matches!(
         settings.tts_vibe.as_str(),
         "default" | "cute" | "calm" | "flirty" | "sultry"
     ) {
@@ -359,6 +385,10 @@ impl Default for Settings {
             smart_eco_mode: true,
             tts_voice: default_tts_voice(),
             tts_engine: default_tts_engine(),
+            tts_mode: default_tts_mode(),
+            kokoro_voice: default_kokoro_voice(),
+            edge_voice: default_tts_voice(),
+            gaming_mode: false,
             tts_vibe: default_tts_vibe(),
             tts_rate: 0,
             tts_pitch: 0,
@@ -569,12 +599,18 @@ fn speak_hover(
     if !settings.hover_voice_enabled || !settings.tts_enabled {
         return Ok(());
     }
+    let (resolved_engine, resolved_voice) = tts::resolve_engine_and_voice(
+        &settings.tts_mode,
+        settings.gaming_mode,
+        &settings.kokoro_voice,
+        &settings.edge_voice,
+    );
     tts::speak_with_options(
         app,
         text,
-        settings.tts_voice,
+        resolved_voice,
         settings.tts_output_device,
-        settings.tts_engine,
+        resolved_engine.to_string(),
         emotion,
         settings.tts_vibe,
         settings.tts_rate,
@@ -583,6 +619,149 @@ fn speak_hover(
         settings.tts_piper_model,
         volume.unwrap_or(settings.idle_voice_volume),
     )
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct KokoroStatus {
+    installed: bool,
+    dir: String,
+    total_mb: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct KokoroProgress {
+    file: String,
+    pct: u8,
+    message: String,
+}
+
+fn kokoro_models_dir(state: &AppState) -> PathBuf {
+    state.models_dir.join("kokoro")
+}
+
+#[tauri::command]
+fn kokoro_status(state: State<'_, AppState>) -> KokoroStatus {
+    let dir = kokoro_models_dir(&state);
+    let m = dir.join("kokoro-v1.0.onnx");
+    let v = dir.join("voices-v1.0.bin");
+    let m_len = fs::metadata(&m).map(|x| x.len()).unwrap_or(0);
+    let v_len = fs::metadata(&v).map(|x| x.len()).unwrap_or(0);
+    KokoroStatus {
+        installed: m_len > 10_000_000 && v_len > 1_000_000,
+        dir: dir.to_string_lossy().into_owned(),
+        total_mb: ((m_len + v_len) as f64) / (1024.0 * 1024.0),
+    }
+}
+
+#[tauri::command]
+async fn install_kokoro_models(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<KokoroStatus, String> {
+    let dir = kokoro_models_dir(&state);
+    fs::create_dir_all(&dir).map_err(|e| format!("Could not create models/kokoro: {e}"))?;
+
+    const FILES: &[(&str, &str)] = &[
+        (
+            "kokoro-v1.0.onnx",
+            "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx",
+        ),
+        (
+            "voices-v1.0.bin",
+            "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin",
+        ),
+    ];
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(300))
+        .build()
+        .map_err(|e| format!("HTTP client error: {e}"))?;
+
+    for (name, url) in FILES {
+        let dest = dir.join(name);
+        if dest.is_file() && fs::metadata(&dest).map(|x| x.len()).unwrap_or(0) > 1_000_000 {
+            continue;
+        }
+        let _ = app.emit(
+            "kokoro-install-progress",
+            KokoroProgress {
+                file: (*name).into(),
+                pct: 0,
+                message: format!("Downloading {name}…"),
+            },
+        );
+        let mut resp = client
+            .get(*url)
+            .send()
+            .await
+            .map_err(|e| format!("Download failed for {name}: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("Download returned HTTP {} for {name}", resp.status()));
+        }
+        let total = resp.content_length().unwrap_or(0);
+        let tmp = dest.with_extension("part");
+        let mut file = fs::File::create(&tmp).map_err(|e| format!("Could not create {name}: {e}"))?;
+        let mut downloaded: u64 = 0;
+        let mut last_pct: u8 = 255;
+
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("Stream error for {name}: {e}"))?
+        {
+            std::io::Write::write_all(&mut file, &chunk)
+                .map_err(|e| format!("Write error for {name}: {e}"))?;
+            downloaded += chunk.len() as u64;
+            if total > 0 {
+                let pct = ((downloaded as f64 / total as f64) * 100.0).min(100.0) as u8;
+                if pct != last_pct && (pct % 2 == 0 || pct == 100) {
+                    last_pct = pct;
+                    let _ = app.emit(
+                        "kokoro-install-progress",
+                        KokoroProgress {
+                            file: (*name).into(),
+                            pct,
+                            message: format!("Downloading {name}… {pct}%"),
+                        },
+                    );
+                }
+            }
+        }
+        drop(file);
+        fs::rename(&tmp, &dest).map_err(|e| format!("Could not finalize {name}: {e}"))?;
+    }
+
+    let _ = app.emit(
+        "kokoro-install-progress",
+        KokoroProgress {
+            file: "done".into(),
+            pct: 100,
+            message: "Kokoro-82M installed!".into(),
+        },
+    );
+    Ok(kokoro_status(state))
+}
+
+#[tauri::command]
+fn set_gaming_mode(
+    enabled: bool,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let mut settings = state.settings.lock().map_err(|error| error.to_string())?;
+    if settings.gaming_mode != enabled {
+        settings.gaming_mode = enabled;
+        persist_settings(&state, &settings)?;
+        let snapshot = settings.clone();
+        drop(settings);
+        if enabled {
+            tts::park_kokoro();
+        }
+        let _ = app.emit("settings-updated", &snapshot);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -599,11 +778,17 @@ fn prewarm_tts(
     if !settings.tts_enabled {
         return Ok(());
     }
+    let (resolved_engine, resolved_voice) = tts::resolve_engine_and_voice(
+        &settings.tts_mode,
+        settings.gaming_mode,
+        &settings.kokoro_voice,
+        &settings.edge_voice,
+    );
     tts::prewarm_lines(
         app,
         lines,
-        settings.tts_voice,
-        settings.tts_engine,
+        resolved_voice,
+        resolved_engine.to_string(),
         settings.tts_rate,
         settings.tts_pitch,
         settings.tts_piper_executable,
@@ -621,19 +806,42 @@ fn test_tts(
     pitch: i8,
     piper_executable: String,
     piper_model: String,
+    tts_mode: Option<String>,
+    kokoro_voice: Option<String>,
+    gaming_mode: Option<bool>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
-    tts::speak(
-        app.clone(),
+    let (resolved_engine, resolved_voice) = if let Some(mode) = tts_mode {
+        tts::resolve_engine_and_voice(
+            &mode,
+            gaming_mode.unwrap_or(false),
+            kokoro_voice.as_deref().unwrap_or("af_heart"),
+            &voice,
+        )
+    } else {
+        (
+            match engine.as_str() {
+                "kokoro" => "kokoro",
+                "sapi" => "sapi",
+                "piper" => "piper",
+                _ => "edge",
+            },
+            voice,
+        )
+    };
+    tts::speak_with_options(
+        app,
         "Hey! This is AetherMate speaking on your selected audio output.".into(),
-        voice,
+        resolved_voice,
         output_device,
-        engine,
+        resolved_engine.to_string(),
         "neutral".into(),
+        "default".into(),
         rate,
         pitch,
         piper_executable,
         piper_model,
+        100,
     )
 }
 
@@ -998,12 +1206,18 @@ async fn send_message(
         .map_err(|error| error.to_string())?;
     let _ = app.emit("llm-telemetry", &outcome.telemetry);
     if settings.tts_enabled {
+        let (resolved_engine, resolved_voice) = tts::resolve_engine_and_voice(
+            &settings.tts_mode,
+            settings.gaming_mode,
+            &settings.kokoro_voice,
+            &settings.edge_voice,
+        );
         let _ = tts::speak_with_options(
             app,
             outcome.response.reply.clone(),
-            settings.tts_voice.clone(),
+            resolved_voice,
             settings.tts_output_device.clone(),
-            settings.tts_engine.clone(),
+            resolved_engine.to_string(),
             outcome.response.emotion.clone(),
             settings.tts_vibe.clone(),
             settings.tts_rate,
@@ -1184,12 +1398,18 @@ fn handle_voice_key_release(app: &tauri::AppHandle) {
                 let _ = app_handle.emit("companion-response", &outcome.response);
                 let _ = app_handle.emit("llm-telemetry", &outcome.telemetry);
                 if settings.tts_enabled {
+                    let (resolved_engine, resolved_voice) = tts::resolve_engine_and_voice(
+                        &settings.tts_mode,
+                        settings.gaming_mode,
+                        &settings.kokoro_voice,
+                        &settings.edge_voice,
+                    );
                     let _ = tts::speak_with_options(
                         app_handle,
                         outcome.response.reply.clone(),
-                        settings.tts_voice.clone(),
+                        resolved_voice,
                         settings.tts_output_device.clone(),
-                        settings.tts_engine.clone(),
+                        resolved_engine.to_string(),
                         outcome.response.emotion.clone(),
                         settings.tts_vibe.clone(),
                         settings.tts_rate,
@@ -1419,6 +1639,9 @@ fn main() {
             test_tts,
             speak_hover,
             prewarm_tts,
+            set_gaming_mode,
+            kokoro_status,
+            install_kokoro_models,
             stop_tts,
             open_window,
             list_models,

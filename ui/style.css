@@ -590,6 +590,9 @@ button { color: inherit; cursor: pointer; }
   grid-column: span 2;
   border-style: dotted;
 }
+.upload-slot.optional-half {
+  border-style: dotted;
+}
 .upload-slot.full {
   margin-top: 7px;
 }
@@ -874,3 +877,29 @@ body.mode-settings #settings-close {
   font-size: 10px;
 }
 .feedback.error { color: #ffb5a4; }
+
+.subsection-heading {
+  margin: 10px 0 4px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  color: var(--muted);
+  font-size: 10px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+.edge-glow-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 6px 0 8px;
+}
+.color-swatch {
+  width: 28px;
+  height: 22px;
+  padding: 1px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: rgba(16, 22, 22, 0.7);
+  cursor: pointer;
+}

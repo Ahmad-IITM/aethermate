@@ -73,6 +73,18 @@ pub struct Upload2DPackInput {
     pub blink_talk_base64: String,
     #[serde(default)]
     pub angry_base64: Option<String>,
+    #[serde(default)]
+    pub excited_base64: Option<String>,
+    #[serde(default)]
+    pub blush_base64: Option<String>,
+    #[serde(default)]
+    pub surprised_base64: Option<String>,
+    #[serde(default)]
+    pub wink_base64: Option<String>,
+    #[serde(default)]
+    pub pout_base64: Option<String>,
+    #[serde(default)]
+    pub sleepy_base64: Option<String>,
 }
 
 fn sanitize_model_name(name: &str) -> Result<String, String> {
@@ -247,13 +259,23 @@ pub fn save_2d_pack(root: &Path, input: Upload2DPackInput) -> Result<ModelEntry,
     write_png("talk.png", &input.talk_base64)?;
     write_png("blink_talk.png", &input.blink_talk_base64)?;
 
-    let angry_file = match input.angry_base64.as_deref() {
-        Some(data) if !data.trim().is_empty() => {
-            write_png("angry.png", data)?;
-            Some("angry.png".to_string())
+    let write_opt = |filename: &str, opt: Option<&str>| -> Result<Option<String>, String> {
+        match opt {
+            Some(data) if !data.trim().is_empty() => {
+                write_png(filename, data)?;
+                Ok(Some(filename.to_string()))
+            }
+            _ => Ok(None),
         }
-        _ => None,
     };
+
+    let angry_file = write_opt("angry.png", input.angry_base64.as_deref())?;
+    let excited_file = write_opt("excited.png", input.excited_base64.as_deref())?;
+    let blush_file = write_opt("blush.png", input.blush_base64.as_deref())?;
+    let surprised_file = write_opt("surprised.png", input.surprised_base64.as_deref())?;
+    let wink_file = write_opt("wink.png", input.wink_base64.as_deref())?;
+    let pout_file = write_opt("pout.png", input.pout_base64.as_deref())?;
+    let sleepy_file = write_opt("sleepy.png", input.sleepy_base64.as_deref())?;
 
     let config = ModelPack {
         name: folder.clone(),
@@ -262,6 +284,12 @@ pub fn save_2d_pack(root: &Path, input: Upload2DPackInput) -> Result<ModelEntry,
         talk: Some("talk.png".into()),
         blink_talk: Some("blink_talk.png".into()),
         angry: angry_file,
+        excited: excited_file,
+        blush: blush_file,
+        surprised: surprised_file,
+        wink: wink_file,
+        pout: pout_file,
+        sleepy: sleepy_file,
         ..ModelPack::default()
     };
     let json = serde_json::to_vec_pretty(&config).map_err(|error| error.to_string())?;

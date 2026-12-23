@@ -1,6 +1,15 @@
 # AetherMate
 
-A lightweight Windows 11 desktop companion built with Tauri 2, Rust, and a vanilla JavaScript UI. The UI, avatar renderer, and packaged frontend assets run locally. Gemini requests require an internet connection and a Gemini API key; no local AI model runs in the background.
+A lightweight Windows 11 desktop AI companion built with Tauri 2, Rust, and a vanilla JavaScript UI. Designed for low CPU/GPU overhead (great alongside fullscreen games like Valorant) with transparent desktop rendering, offline idle personality, multi-provider LLM fallback, and dual-engine neural TTS.
+
+## What's New in v0.2.0
+
+- **Dual-Engine Female TTS + Gaming Mode Switching:** Automatically routes speech to local **Kokoro-82M ONNX** (`af_heart`, `af_bella`, `af_sarah`, `bf_emma`) during normal desktop use and switches to **Edge Neural TTS** (`en-US-AriaNeural`, `en-US-AvaMultilingualNeural`, `en-US-JennyNeural`) when Gaming Mode is enabled or a fullscreen game is detected (keeping Windows SAPI strictly as a last-resort fallback).
+- **One-Click Kokoro-82M Model Installer:** Download `kokoro-v1.0.onnx` and `voices-v1.0.bin` directly from **Settings → Voice & Audio Output (TTS)** with live progress — keeps the installer small and free of bundled weights.
+- **Emotion & Sentence-Aware Prosody + Text Sanitizer:** Dynamically slows down for `sleepy`, `calm`, `sad`, `blush`, `flirty`, `thinking`, ellipses (`...`/`…`), and `~` drawls, and speeds up for `excited`, `surprised`, `happy`, exclamations (`!`/`!!`), and hype words. Strips emojis, kaomoji, underscores, hyphens, tildes, and stray commas so TTS never speaks punctuation names aloud.
+- **Extended 10-Expression Default 2D Avatar:** Bundled transparent 10-sprite pack (`idle`, `talk`, `blink`, `blink_talk`, `excited`, `blush`, `surprised`, `wink`, `pout`, `sleepy`) with matching offline idle, hover, multi-click combo, and boop voice lines.
+- **10-Slot 2D Model Uploader:** Upload custom PNGTuber packs directly from Settings (4 required core sprites + 6 optional expression sprites + legacy `angry`).
+- **Cached Edge Blend / Halo Trim Controls:** Zero per-frame-CPU **Edge Feather / Blend** (`0–100%`), **Halo / Fringe Trim** (`0–4 px`), and optional **Edge Tint / Ambient Glow** for softening PNG cutout edges and removing white/dark fringes.
 
 ## Requirements
 
@@ -8,7 +17,7 @@ A lightweight Windows 11 desktop companion built with Tauri 2, Rust, and a vanil
 - Rust stable with the MSVC target.
 - Node.js 20 or newer and npm.
 - Tauri CLI 2 (included as a local npm dependency; no Cargo CLI install required).
-- A Google Gemini API key for AI responses.
+- An API key for at least one AI provider (Google Gemini, Groq, OpenRouter, or any OpenAI-compatible endpoint).
 
 ## Run in development
 
@@ -28,11 +37,11 @@ npm install
 npx tauri build
 ```
 
-The generated MSI/NSIS installer is written under `src-tauri\target\release\bundle\`.
+The generated NSIS installer is written under `src-tauri\target\release\bundle\nsis\`.
 
 ## First use and privacy
 
-Open Settings (gear icon), paste your Gemini API key, choose an avatar/mode, then select **Save settings**. The key is stored in the user's local AetherMate application-data `config.json` file. Treat that file as sensitive; it is not encrypted by the app.
+Open Settings from the avatar right-click menu or system tray, add one or more API key profiles (Gemini, Groq, OpenRouter, or OpenAI-compatible), choose an avatar/mode, then select **Save settings**. Keys are stored locally in `%APPDATA%\com.aethermate.desktop\config.json` and are **never** included in the installer or repository.
 
 The master switch, Mic, Camera, Observer, and click-through all start off on every launch. Enable only the devices you intend to use:
 
@@ -40,11 +49,16 @@ The master switch, Mic, Camera, Observer, and click-through all start off on eve
 - **Continuous Listening** is OFF by default. When enabled with Companion and Mic on, lightweight RMS VAD sends a voice segment after the configured silence timeout. It pauses microphone capture during TTS playback.
 - The camera is opened for one still frame per interaction only when Camera is enabled; it is closed immediately after that frame is read.
 - Observer captures a single downscaled display image on **F8**. While enabled it also captures at the configured 10–20 second interval and requests a brief response. This is not a continuous screen recording.
-- Turning off the master switch or mic stops the active microphone stream.
+- Closing the avatar window hides it to the system tray; use **Tray → Quit AetherMate** to exit completely and stop the hidden background TTS worker.
 
-Voice capture records up to 20 seconds per segment. The app does not continuously capture camera or desktop frames. AI interaction, audio, and images leave the device only when the corresponding feature is enabled and an interaction is submitted. Continuous Listening must be explicitly enabled.
+### TTS Engines & Local Cache
 
-Edge Neural TTS is the default when the `edge-tts` command is installed; its speech synthesis requires internet access and sends reply text to Microsoft's speech service. Install it with `python -m pip install edge-tts`. If it is unavailable, AetherMate falls back to Windows SAPI. For offline Piper, choose **Custom Piper** and set the `piper.exe` and `.onnx` voice model paths in Settings.
+AetherMate runs a hidden, `BelowNormal`-priority background TTS worker process with parallel sentence prefetching and a local disk cache (`cache/tts/`) keyed by `(engine, voice, emotion, rate, pitch, text)`:
+
+- **Auto (default):** Uses local **Kokoro-82M ONNX** normally, and switches to **Edge Neural TTS** during Gaming Mode / fullscreen games.
+- **Kokoro-82M Only:** Fully offline local neural TTS (download models in one click from Settings).
+- **Edge Neural Only:** Low-CPU cloud TTS via Microsoft's Edge speech service (requires internet).
+- **Custom Piper / Windows SAPI:** Offline fallback engines.
 
 ## Custom avatar models
 
@@ -52,42 +66,41 @@ In development the app creates `models\2d\` and `models\3d\` under the project r
 
 ### 2D PNG pack
 
-Create `models\2d\<pack-name>\config.json`. Add transparent PNG layers and reference filenames from the config:
+Upload directly from Settings (**Upload 2D Model**) or create `models\2d\<pack-name>\config.json` with transparent PNGs:
 
 ```json
 {
   "name": "My Avatar",
   "idle": "idle.png",
-  "blink": "blink.png",
   "talk": "talk.png",
-  "happy": "happy.png",
+  "blink": "blink.png",
+  "blinkTalk": "blink_talk.png",
   "excited": "excited.png",
   "blush": "blush.png",
-  "sad": "sad.png",
-  "encouraging": "encouraging.png"
+  "surprised": "surprised.png",
+  "wink": "wink.png",
+  "pout": "pout.png",
+  "sleepy": "sleepy.png"
 }
 ```
 
-All referenced images must be PNG files stored in that same pack folder. Layers are optional; the procedural character remains the fallback for missing layers. Restart AetherMate or reopen it to rescan the folder.
+Only the first 4 sprites (`idle`, `talk`, `blink`, `blinkTalk`) are required; the 6 extended expressions automatically unlock richer idle, hover, click-combo, and boop reactions. Use **Edge Blending** in Settings to trim white/dark cutout halos and feather edges smoothly with zero per-frame CPU cost.
 
 ### 3D VRM
 
-Drop a `.vrm` file into `models\3d\` (for example `models\3d\my-companion.vrm`). Select it in Settings and choose **3D Desktop**. Three.js and `@pixiv/three-vrm` are bundled with the frontend; the renderer is capped at the selected FPS (maximum 30) and is disposed when returning to 2D.
+Drop a `.vrm` file into `models\3d\` (or upload via Settings) and choose **3D Desktop**. Three.js and `@pixiv/three-vrm` are bundled with the frontend; the renderer relaxes the T-pose automatically, supports cursor tracking, interactive headpats/arm-dragging/torso nudges, and respects your FPS cap (`60` / `30` / `15 FPS Eco`).
 
 ## Keyboard and controls
 
 - **F8**: capture one screenshot and ask for a brief game reaction, if Observer and the master switch are enabled.
 - **F9**: toggle click-through without needing to click the overlay.
-- **Push-to-talk**: the configurable key selected in Settings (Right Ctrl by default).
-- **Right-click menu**: toggle Continuous Listening without opening Settings.
-- **Click-through**: toggle from the footer. When enabled, mouse input passes through the overlay; use the app's normal window controls only after switching it off.
-- **Opacity and lip-sync**: chat/avatar/glass opacity, blur, playback sensitivity, and mouth delay are adjustable in Settings.
+- **Push-to-talk**: **Right Ctrl** by default (configurable in Settings), works even when the Chat window is closed.
+- **Right-click menu**: open Chat/Settings, toggle Companion, Continuous Listening, Compact gaming mode, Move, Resize, Flip horizontal, Chibi mode, Lock layout, Click-through, or hide to tray.
+- **System tray**: Show/Hide Companion, Open Chat, Open Settings, or Quit AetherMate.
 
 ## Implementation notes
 
-- Gemini model name is configured as `gemini-4-hydrogen` and requests ask for low thinking and strict JSON output.
-- UI and bundled renderer dependencies work offline after the build. Gemini AI responses still require network access.
-- Neural Edge TTS applies emotion-specific rate, pitch, and volume. SAPI remains an offline fallback; Piper can be configured as a local engine. Lip-sync amplitude is measured from decoded playback audio in small chunks and does not use GPU analysis.
-- Pinned facts and the latest eight turns per companion identity are stored locally in `memory.json`; the Settings panel can add, remove, or clear pinned facts.
-- Provider model discovery fetches `/models` for Groq, OpenRouter, and OpenAI-compatible API profiles.
-- This targets Windows. Capture commands report an explicit unsupported-platform error on other operating systems.
+- Multi-provider LLM router supports `gemini`, `groq`, `openrouter`, and `openai_compatible` profiles with priority fallback, cooldowns, retries, vision-aware routing, and structured JSON emotion/gesture output.
+- Offline idle queue provides 120+ categorized lines (`studying`, `gaming`, `encouragement`, `flirty`) using a non-repeating shuffle bag, plus synthesized Web Audio SFX (`ui/sfx.js`) and lightweight floating particles (`ui/particles.js`).
+- Pinned facts and the latest eight turns per companion identity are stored locally in `memory.json`.
+- Targets Windows 11. Capture commands report an explicit unsupported-platform error on other operating systems.

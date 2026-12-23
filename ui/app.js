@@ -140,24 +140,30 @@ function updatePomodoroTimer() {
 const LONG_HOVER_LINES = [
   { text: "You've been staring for a while… like what you see?", emotion: "blush" },
   { text: "Five whole seconds of eye contact… bold move.", emotion: "blush" },
-  { text: "Still hovering? Come say hi properly!", emotion: "happy" },
+  { text: "Still hovering? Come say hi properly!", emotion: "excited" },
   { text: "Don't linger too long, you're making me blush.", emotion: "blush" },
-  { text: "Are you admiring me or did you zone out?", emotion: "wink" }
+  { text: "Are you admiring me or did you zone out?", emotion: "wink" },
+  { text: "Hmph… hovering without saying a word?", emotion: "pout" },
+  { text: "Mm… cozy vibes… I might doze off here~", emotion: "sleepy" }
 ];
 
 const MULTI_CLICK_LINES = {
-  2: { text: "Hey! Double click? Trying to open my heart?", emotion: "happy" },
+  2: { text: "Hey! Double click? Trying to open my heart?", emotion: "wink" },
   3: { text: "Three clicks already! Someone wants my attention.", emotion: "blush" },
-  4: { text: "H-hey! Four pokes in a row?! You're teasing me!", emotion: "blush" },
-  5: { text: "Okay, okay! Five taps — I'm officially flustered!", emotion: "blush" }
+  4: { text: "H-hey! Four pokes in a row?! You're teasing me!", emotion: "pout" },
+  5: { text: "Okay, okay! Five taps — I'm officially flustered!", emotion: "surprised" }
 };
 
 function speakReactionLine(text, emotion = "blush", fx = "heart") {
+  const picked =
+    avatar2d && $("#avatar-2d")?.classList.contains("active")
+      ? avatar2d.pickAvailableEmotion(emotion)
+      : emotion;
   showWhisperCue(text, 3400);
   if (!state.isFullscreenEco) particles?.burst(fx, 3);
-  avatar2d?.triggerHoverExpression(emotion, 2200);
-  avatar2d?.setEmotion({ emotion, gesture: "tilt", intensity: 0.7 });
-  avatar3d?.setEmotion({ emotion, gesture: "tilt", intensity: 0.7 });
+  avatar2d?.triggerHoverExpression(picked, 2200);
+  avatar2d?.setEmotion({ emotion: picked, gesture: "tilt", intensity: 0.7 });
+  avatar3d?.setEmotion({ emotion: picked, gesture: "tilt", intensity: 0.7 });
   setTimeout(() => {
     avatar2d?.setEmotion(state.lastEmotion);
     avatar3d?.setEmotion(state.lastEmotion);
@@ -166,13 +172,14 @@ function speakReactionLine(text, emotion = "blush", fx = "heart") {
 
   const busy = state.ttsPlaying || state.recording || Date.now() - state.lastSpeechEndedAt < 3500;
   if (!busy) {
-    if (emotion === "blush") sfx.playSparkle();
+    if (picked === "blush") sfx.playSparkle();
+    else if (picked === "pout") sfx.playGrin();
     else sfx.playGiggle();
     if (state.settings?.hoverVoiceEnabled && state.settings?.ttsEnabled) {
       state.lastHoverVoiceAt = Date.now();
       invoke("speak_hover", {
         text,
-        emotion,
+        emotion: picked,
         volume: Number(state.settings.idleVoiceVolume ?? 65)
       }).catch(() => {});
     }
@@ -206,9 +213,14 @@ function registerClickCombo() {
 function triggerOfflineCue(durationMs = 4000, forcedLine = null, source = "idle") {
   if (windowMode !== "main" || !state.settings) return;
   const line = forcedLine || hoverBag.next();
-  const expr = line.emotion && line.emotion !== "neutral"
+  const rawExpr = line.emotion && line.emotion !== "neutral"
     ? line.emotion
     : HOVER_EXPRESSIONS[Math.floor(Math.random() * HOVER_EXPRESSIONS.length)];
+  // Emotion randomizer linked with idle lines: picks from sprites actually uploaded in the 2D pack
+  const expr =
+    avatar2d && $("#avatar-2d")?.classList.contains("active")
+      ? avatar2d.pickAvailableEmotion(rawExpr)
+      : rawExpr;
   const canvas = $("#avatar-2d")?.classList.contains("active") ? $("#avatar-canvas") : $("#vrm-canvas");
   if (canvas) {
     canvas.classList.remove("avatar-bounce");
@@ -744,6 +756,9 @@ function paintState() {
   $("#proactive-interval-slider").value = String(s.proactiveIntervalMinutes ?? 4);
   $("#proactive-interval-value").textContent = `${s.proactiveIntervalMinutes ?? 4} min`;
   $("#tts-engine-select").value = s.ttsEngine || "edge";
+  if ($("#tts-mode-select")) $("#tts-mode-select").value = s.ttsMode || "auto";
+  if ($("#kokoro-voice-select")) $("#kokoro-voice-select").value = s.kokoroVoice || "af_heart";
+  if ($("#gaming-mode-check")) $("#gaming-mode-check").checked = Boolean(s.gamingMode);
   const vibeVal = s.ttsVibe || "default";
   if ($("#tts-vibe-select")) $("#tts-vibe-select").value = vibeVal;
   if ($("#deep-sultry-check")) $("#deep-sultry-check").checked = vibeVal === "sultry";
@@ -1117,12 +1132,17 @@ $("#stage").addEventListener("pointerdown", (event) => {
         sfx.playBoop();
       }
       resetIdleLineTimer();
-      avatar2d?.setEmotion({ emotion: "blush", gesture: "idle", intensity: 0.45 });
-      avatar3d?.setEmotion({ emotion: "blush", gesture: "idle", intensity: 0.45 });
+      const boopExpr =
+        avatar2d && $("#avatar-2d")?.classList.contains("active")
+          ? avatar2d.pickAvailableEmotion(["surprised", "wink", "excited", "blush"][Math.floor(Math.random() * 4)])
+          : "blush";
+      avatar2d?.triggerHoverExpression(boopExpr, 900);
+      avatar2d?.setEmotion({ emotion: boopExpr, gesture: "idle", intensity: 0.5 });
+      avatar3d?.setEmotion({ emotion: boopExpr, gesture: "idle", intensity: 0.5 });
       setTimeout(() => {
         avatar2d?.setEmotion(state.lastEmotion);
         avatar3d?.setEmotion(state.lastEmotion);
-      }, 800);
+      }, 900);
     }
     if (state.settings && !state.settings.layoutLocked && !state.resizeMode) {
       avatar3d?.setDragging(true);
@@ -1575,6 +1595,80 @@ $("#quality-select")?.addEventListener("change", (event) => {
   avatar2d?.setQuality(state.settings.avatarQuality);
   avatar3d?.setQuality(state.settings.avatarQuality, Number(state.settings.fpsCap) || 30);
 });
+
+const EDGE_BLEND_KEY = "aethermate.edgeBlend";
+const DEFAULT_EDGE_BLEND = {
+  feather: 0,
+  trim: 0,
+  glowEnabled: false,
+  glowColor: "#a7e1c4"
+};
+
+function loadEdgeBlend() {
+  try {
+    const raw = localStorage.getItem(EDGE_BLEND_KEY);
+    if (!raw) return { ...DEFAULT_EDGE_BLEND };
+    const parsed = JSON.parse(raw);
+    return {
+      feather: Math.max(0, Math.min(100, Number(parsed.feather) || 0)),
+      trim: Math.max(0, Math.min(4, Number(parsed.trim) || 0)),
+      glowEnabled: Boolean(parsed.glowEnabled),
+      glowColor: /^#[0-9a-fA-F]{6}$/.test(parsed.glowColor) ? parsed.glowColor : "#a7e1c4"
+    };
+  } catch {
+    return { ...DEFAULT_EDGE_BLEND };
+  }
+}
+
+function saveEdgeBlend(blend) {
+  try {
+    localStorage.setItem(EDGE_BLEND_KEY, JSON.stringify(blend));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function syncEdgeBlendControls(blend) {
+  if ($("#edge-feather-slider")) $("#edge-feather-slider").value = String(blend.feather);
+  if ($("#edge-feather-value")) $("#edge-feather-value").textContent = `${blend.feather}%`;
+  if ($("#edge-trim-slider")) $("#edge-trim-slider").value = String(blend.trim);
+  if ($("#edge-trim-value")) $("#edge-trim-value").textContent = `${blend.trim} px`;
+  if ($("#edge-glow-toggle")) $("#edge-glow-toggle").checked = blend.glowEnabled;
+  if ($("#edge-glow-color")) $("#edge-glow-color").value = blend.glowColor;
+}
+
+function applyEdgeBlend(blend, immediate = false) {
+  syncEdgeBlendControls(blend);
+  avatar2d?.setEdgeBlend(blend, immediate);
+}
+
+const initialEdgeBlend = loadEdgeBlend();
+applyEdgeBlend(initialEdgeBlend, true);
+
+function updateEdgeBlendFromUi(immediate = false) {
+  const next = {
+    feather: Number($("#edge-feather-slider")?.value) || 0,
+    trim: Number($("#edge-trim-slider")?.value) || 0,
+    glowEnabled: Boolean($("#edge-glow-toggle")?.checked),
+    glowColor: $("#edge-glow-color")?.value || "#a7e1c4"
+  };
+  saveEdgeBlend(next);
+  applyEdgeBlend(next, immediate);
+}
+
+$("#edge-feather-slider")?.addEventListener("input", () => updateEdgeBlendFromUi(false));
+$("#edge-trim-slider")?.addEventListener("input", () => updateEdgeBlendFromUi(false));
+$("#edge-glow-toggle")?.addEventListener("change", () => updateEdgeBlendFromUi(true));
+$("#edge-glow-color")?.addEventListener("input", () => updateEdgeBlendFromUi(true));
+$("#edge-blend-reset")?.addEventListener("click", () => {
+  saveEdgeBlend(DEFAULT_EDGE_BLEND);
+  applyEdgeBlend(DEFAULT_EDGE_BLEND, true);
+});
+window.addEventListener("storage", (event) => {
+  if (event.key === EDGE_BLEND_KEY) {
+    applyEdgeBlend(loadEdgeBlend(), false);
+  }
+});
 $("#interval-select").addEventListener("input", (event) => {
   $("#interval-value").textContent = `${event.target.value} sec`;
   state.settings.screenshotInterval = Number(event.target.value);
@@ -1585,6 +1679,55 @@ $("#scale-slider").addEventListener("input", (event) => {
   state.settings.avatarScale = pct / 100;
   avatar2d?.setScale(state.settings.avatarScale);
 });
+async function refreshKokoroStatus() {
+  if (windowMode !== "settings") return;
+  try {
+    const st = await invoke("kokoro_status");
+    const btn = $("#kokoro-install-btn");
+    if (st.installed) {
+      if (btn) {
+        btn.textContent = "Kokoro-82M Installed ✓";
+        btn.disabled = true;
+      }
+      setFeedback("#kokoro-install-status", `Ready (${st.totalMb.toFixed(0)} MB)`);
+    } else {
+      if (btn) {
+        btn.textContent = "Download Kokoro-82M (~337 MB)";
+        btn.disabled = false;
+      }
+      setFeedback("#kokoro-install-status", "Not downloaded yet — click to install in one click.");
+    }
+  } catch (err) {
+    setFeedback("#kokoro-install-status", String(err), true);
+  }
+}
+
+$("#kokoro-install-btn")?.addEventListener("click", async () => {
+  const btn = $("#kokoro-install-btn");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Downloading…";
+  }
+  setFeedback("#kokoro-install-status", "Starting Kokoro-82M download…");
+  try {
+    await invoke("install_kokoro_models");
+    await refreshKokoroStatus();
+  } catch (err) {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "Retry Kokoro-82M Download";
+    }
+    setFeedback("#kokoro-install-status", String(err), true);
+  }
+});
+
+listen("kokoro-install-progress", ({ payload }) => {
+  if (!payload) return;
+  setFeedback("#kokoro-install-status", payload.message);
+  const btn = $("#kokoro-install-btn");
+  if (btn && payload.pct < 100) btn.textContent = `Downloading… ${payload.pct}%`;
+});
+
 $("#tts-refresh-btn").addEventListener("click", () => {
   loadTtsOptions().then(() => setFeedback("#tts-feedback", "Audio devices & voices refreshed."));
 });
@@ -1600,9 +1743,12 @@ $("#tts-test-btn").addEventListener("click", async () => {
       rate: Number($("#tts-rate-slider").value),
       pitch: Number($("#tts-pitch-slider").value),
       piperExecutable: $("#piper-executable").value.trim(),
-      piperModel: $("#piper-model").value.trim()
+      piperModel: $("#piper-model").value.trim(),
+      ttsMode: $("#tts-mode-select")?.value || "auto",
+      kokoroVoice: $("#kokoro-voice-select")?.value || "af_heart",
+      gamingMode: Boolean($("#gaming-mode-check")?.checked)
     });
-    setFeedback("#tts-feedback", "Playing on selected output.");
+    setFeedback("#tts-feedback", "Testing voice…");
   } catch (err) {
     setFeedback("#tts-feedback", String(err), true);
   }
@@ -1632,18 +1778,24 @@ $("#click-through-check").addEventListener("change", async (event) => {
   }
 });
 
-// Upload 2D Model (4 required + 1 optional angry)
+// Upload 2D Model (4 required + 6 optional expressions + legacy angry)
 $("#upload-2d-btn").addEventListener("click", async () => {
   const name = $("#upload-2d-name").value.trim();
   const idle = $("#file-idle").files?.[0];
   const blink = $("#file-blink").files?.[0];
   const talk = $("#file-talk").files?.[0];
   const blinkTalk = $("#file-blink-talk").files?.[0];
-  const angry = $("#file-angry").files?.[0];
+  const excited = $("#file-excited")?.files?.[0];
+  const blush = $("#file-blush")?.files?.[0];
+  const surprised = $("#file-surprised")?.files?.[0];
+  const wink = $("#file-wink")?.files?.[0];
+  const pout = $("#file-pout")?.files?.[0];
+  const sleepy = $("#file-sleepy")?.files?.[0];
+  const angry = $("#file-angry")?.files?.[0];
 
   if (!name) return setFeedback("#upload-2d-feedback", "Please enter a model name.", true);
   if (!idle || !blink || !talk || !blinkTalk) {
-    return setFeedback("#upload-2d-feedback", "Select Idle, Blink, Talking, and Blink + Talking PNGs.", true);
+    return setFeedback("#upload-2d-feedback", "Select 1. Idle, 2. Talking, 3. Blinking, and 4. Blinking Talking PNGs.", true);
   }
   setFeedback("#upload-2d-feedback", "Uploading…");
   try {
@@ -1654,6 +1806,12 @@ $("#upload-2d-btn").addEventListener("click", async () => {
         blinkBase64: await readFileAsBase64(blink),
         talkBase64: await readFileAsBase64(talk),
         blinkTalkBase64: await readFileAsBase64(blinkTalk),
+        excitedBase64: excited ? await readFileAsBase64(excited) : null,
+        blushBase64: blush ? await readFileAsBase64(blush) : null,
+        surprisedBase64: surprised ? await readFileAsBase64(surprised) : null,
+        winkBase64: wink ? await readFileAsBase64(wink) : null,
+        poutBase64: pout ? await readFileAsBase64(pout) : null,
+        sleepyBase64: sleepy ? await readFileAsBase64(sleepy) : null,
         angryBase64: angry ? await readFileAsBase64(angry) : null
       }
     });
@@ -1725,6 +1883,10 @@ $("#settings-save").addEventListener("click", () => {
     ttsVoice: $("#tts-voice-select").value || "en-US-AriaNeural",
     ttsOutputDevice: $("#tts-output-select").value || "default",
     ttsEngine: $("#tts-engine-select").value || "edge",
+    ttsMode: $("#tts-mode-select")?.value || state.settings.ttsMode || "auto",
+    kokoroVoice: $("#kokoro-voice-select")?.value || state.settings.kokoroVoice || "af_heart",
+    edgeVoice: $("#tts-voice-select")?.value || state.settings.edgeVoice || "en-US-AriaNeural",
+    gamingMode: $("#gaming-mode-check") ? $("#gaming-mode-check").checked : Boolean(state.settings.gamingMode),
     ttsVibe: $("#deep-sultry-check")?.checked
       ? "sultry"
       : $("#tts-vibe-select")?.value || state.settings.ttsVibe || "default",
@@ -1797,6 +1959,9 @@ listen("foreground-app", ({ payload }) => {
   if (windowMode !== "main" || !payload || !state.settings) return;
   const smartEco = state.settings.smartEcoMode !== false;
   state.isFullscreenEco = smartEco && Boolean(payload.isFullscreenGame);
+  if (smartEco && state.settings.ttsMode === "auto") {
+    invoke("set_gaming_mode", { enabled: Boolean(payload.isFullscreenGame) }).catch(() => {});
+  }
   avatar2d?.setEcoPaused(state.isFullscreenEco);
   avatar3d?.setEcoPaused(state.isFullscreenEco);
   if (state.isFullscreenEco) {
@@ -1950,6 +2115,13 @@ listen("tts-amplitude", ({ payload }) => {
   if (delay > 0) setTimeout(apply, delay);
   else apply();
 });
+listen("tts-engine-used", ({ payload }) => {
+  if (!payload) return;
+  const label = payload.fallbackReason
+    ? `Spoke via ${payload.engine} (${payload.voice}) — fallback`
+    : `Spoke via ${payload.engine} (${payload.voice})`;
+  setFeedback("#tts-feedback", label, Boolean(payload.fallbackReason));
+});
 listen("tts-fallback", ({ payload }) => {
   const message = String(payload);
   setFeedback("#tts-feedback", message, true);
@@ -2055,7 +2227,7 @@ async function boot() {
     } else if (windowMode === "chat") {
       $("#message-input")?.focus();
     } else if (windowMode === "settings") {
-      await Promise.all([loadTtsOptions(), loadMicOptions(), loadMemoryFacts()]);
+      await Promise.all([loadTtsOptions(), loadMicOptions(), loadMemoryFacts(), refreshKokoroStatus()]);
     }
   } catch (error) {
     showMessage(String(error), "error");

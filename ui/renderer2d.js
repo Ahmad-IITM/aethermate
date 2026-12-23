@@ -19,11 +19,199 @@ export const DEFAULT_AVATAR_PACK = {
   idle: "./default-avatar/idle.png",
   blink: "./default-avatar/blink.png",
   talk: "./default-avatar/talk.png",
-  blinkTalk: "./default-avatar/blink_talk.png"
+  blinkTalk: "./default-avatar/blink_talk.png",
+  excited: "./default-avatar/excited.png",
+  blush: "./default-avatar/blush.png",
+  surprised: "./default-avatar/surprised.png",
+  wink: "./default-avatar/wink.png",
+  pout: "./default-avatar/pout.png",
+  sleepy: "./default-avatar/sleepy.png"
 };
 
 function lerp(a, b, t) {
   return a + (b - a) * t;
+}
+
+function clamp(value, min, max) {
+  return Math.max(min, Math.min(max, value));
+}
+
+function hexToRgba(hex, alpha) {
+  const clean = /^#[0-9a-fA-F]{6}$/.test(hex) ? hex : "#a7e1c4";
+  const r = parseInt(clean.slice(1, 3), 16);
+  const g = parseInt(clean.slice(3, 5), 16);
+  const b = parseInt(clean.slice(5, 7), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+/**
+ * Fast separable morphological alpha erosion (horizontal + vertical min filter)
+ * to trim leftover white/dark cutout halos without per-frame overhead.
+ */
+function erodeAlpha(alpha, width, height, radius) {
+  const r = Math.max(1, Math.ceil(radius));
+  const tmp = new Uint8Array(width * height);
+  const out = new Uint8Array(width * height);
+
+  // Horizontal pass
+  for (let y = 0; y < height; y += 1) {
+    const row = y * width;
+    for (let x = 0; x < width; x += 1) {
+      let minA = 255;
+      const x0 = Math.max(0, x - r);
+      const x1 = Math.min(width - 1, x + r);
+      for (let kx = x0; kx <= x1; kx += 1) {
+        const v = alpha[row + kx];
+        if (v < minA) minA = v;
+        if (minA === 0) break;
+      }
+      tmp[row + x] = minA;
+    }
+  }
+
+  // Vertical pass
+  for (let y = 0; y < height; y += 1) {
+    const y0 = Math.max(0, y - r);
+    const y1 = Math.min(height - 1, y + r);
+    for (let x = 0; x < width; x += 1) {
+      let minA = 255;
+      for (let ky = y0; ky <= y1; ky += 1) {
+        const v = tmp[ky * width + x];
+        if (v < minA) minA = v;
+        if (minA === 0) break;
+      }
+      out[y * width + x] = minA;
+    }
+  }
+  return out;
+}
+
+/**
+ * Fast separable 1D box blur on alpha channel (O(W*H) independent of radius).
+ */
+function boxBlurAlpha(alpha, width, height, radius) {
+  const r = Math.max(1, Math.round(radius));
+  const tmp = new Uint8Array(width * height);
+  const out = new Uint8Array(width * height);
+  const span = r * 2 + 1;
+
+  // Horizontal sliding window
+  for (let y = 0; y < height; y += 1) {
+    const row = y * width;
+    let sum = 0;
+    for (let k = -r; k <= r; k += 1) {
+      sum += alpha[row + clamp(k, 0, width - 1)];
+    }
+    for (let x = 0; x < width; x += 1) {
+      tmp[row + x] = (sum / span) | 0;
+      const outIdx = clamp(x - r, 0, width - 1);
+      const inIdx = clamp(x + r + 1, 0, width - 1);
+      sum += alpha[row + inIdx] - alpha[row + outIdx];
+    }
+  }
+
+  // Vertical sliding window
+  for (let x = 0; x < width; x += 1) {
+    let sum = 0;
+    for (let k = -r; k <= r; k += 1) {
+      sum += tmp[clamp(k, 0, height - 1) * width + x];
+    }
+    for (let y = 0; y < height; y += 1) {
+      out[y * width + x] = (sum / span) | 0;
+      const outIdx = clamp(y - r, 0, height - 1);
+      const inIdx = clamp(y + r + 1, 0, height - 1);
+      sum += tmp[inIdx * width + x] - tmp[outIdx * width + x];
+    }
+  }
+  return out;
+}
+
+/**
+ * Pre-bake alpha fringe trim (0..4 px) and outer edge feather (0..100%)
+ * into an offscreen canvas once per sprite load / debounced slider change.
+ */
+function processSpriteEdge(image, trimPx, featherPct) {
+  const w = image.naturalWidth || image.width;
+  const h = image.naturalHeight || image.height;
+  if (!w || !h) return image;
+
+  const offscreen = document.createElement("canvas");
+  offscreen.width = w;
+  offscreen.height = h;
+  const octx = offscreen.getContext("2d", { willReadFrequently: true });
+  if (!octx) return image;
+
+  octx.clearRect(0, 0, w, h);
+  octx.drawImage(image, 0, 0, w, h);
+
+  let imgData;
+  try {
+    imgData = octx.getImageData(0, 0, w, h);
+  } catch {
+    // Tainted canvas fallback: keep original image safely
+    return image;
+  }
+
+  const data = imgData.data;
+  const pixelCount = w * h;
+  const alpha = new Uint8Array(pixelCount);
+  for (let i = 0; i < pixelCount; i += 1) {
+    alpha[i] = data[i * 4 + 3];
+  }
+
+  let worked = alpha;
+  if (trimPx > 0.01) {
+    const floorR = Math.floor(trimPx);
+    const frac = trimPx - floorR;
+    const erodedCeil = erodeAlpha(alpha, w, h, Math.max(1, Math.ceil(trimPx)));
+    if (floorR === 0) {
+      worked = new Uint8Array(pixelCount);
+      for (let i = 0; i < pixelCount; i += 1) {
+        worked[i] = (alpha[i] * (1 - frac) + erodedCeil[i] * frac) | 0;
+      }
+    } else if (frac > 0.01) {
+      const erodedFloor = erodeAlpha(alpha, w, h, floorR);
+      worked = new Uint8Array(pixelCount);
+      for (let i = 0; i < pixelCount; i += 1) {
+        worked[i] = (erodedFloor[i] * (1 - frac) + erodedCeil[i] * frac) | 0;
+      }
+    } else {
+      worked = erodedCeil;
+    }
+  }
+
+  if (featherPct > 0.1) {
+    const strength = clamp(featherPct / 100, 0, 1);
+    const radius = Math.max(1, Math.round(strength * 6));
+    const blur1 = boxBlurAlpha(worked, w, h, radius);
+    const blur2 = boxBlurAlpha(blur1, w, h, Math.max(1, Math.round(radius * 0.7)));
+    const feathered = new Uint8Array(pixelCount);
+    for (let i = 0; i < pixelCount; i += 1) {
+      const a = worked[i];
+      if (a === 0) {
+        feathered[i] = 0;
+        continue;
+      }
+      const b = blur2[i];
+      if (b >= 250) {
+        // Keep interior pixels 100% opaque and crisp
+        feathered[i] = a;
+        continue;
+      }
+      // Smoothstep falloff strictly on the outer cutout boundary
+      const t = b / 255;
+      const smooth = t * t * (3 - 2 * t);
+      const factor = (1 - strength) + strength * smooth;
+      feathered[i] = (a * factor) | 0;
+    }
+    worked = feathered;
+  }
+
+  for (let i = 0; i < pixelCount; i += 1) {
+    data[i * 4 + 3] = worked[i];
+  }
+  octx.putImageData(imgData, 0, 0);
+  return offscreen;
 }
 
 export class Avatar2D {
@@ -42,7 +230,13 @@ export class Avatar2D {
     this.musicEnergy = 0;
 
     this.pack = null;
+    this.rawImages = new Map();
     this.images = new Map();
+    this.edgeFeather = 0;
+    this.edgeTrim = 0;
+    this.edgeGlowEnabled = false;
+    this.edgeGlowColor = "#a7e1c4";
+    this.edgeBlendTimer = null;
     this.lastBlink = performance.now() + 2400;
     this.blinkUntil = 0;
     this.doubleBlinkPending = false;
@@ -63,6 +257,8 @@ export class Avatar2D {
     // Cross-fade state (100 ms smooth expression swap)
     this.activeSprite = null;
     this.prevSprite = null;
+    this.activeSpriteKey = null;
+    this.prevSpriteKey = null;
     this.fadeStart = 0;
     this.fadeDuration = 100;
 
@@ -131,6 +327,51 @@ export class Avatar2D {
     this.fps = this.ecoPaused ? 15 : Math.min(this.maxFps, qMax);
   }
 
+  applyEdgeGlowStyle() {
+    if (!this.canvas) return;
+    if (this.edgeGlowEnabled) {
+      const tint = hexToRgba(this.edgeGlowColor, 0.42);
+      this.canvas.style.filter = `drop-shadow(0 0 12px ${tint}) drop-shadow(0 2px 10px rgba(0, 0, 0, 0.28))`;
+    } else {
+      this.canvas.style.filter = "";
+    }
+  }
+
+  reprocessAllSprites() {
+    const needsBake = this.edgeFeather > 0.1 || this.edgeTrim > 0.01;
+    this.images.clear();
+    for (const [key, raw] of this.rawImages.entries()) {
+      this.images.set(key, needsBake ? processSpriteEdge(raw, this.edgeTrim, this.edgeFeather) : raw);
+    }
+    this.activeSprite = this.activeSpriteKey ? this.images.get(this.activeSpriteKey) || null : null;
+    this.prevSprite = this.prevSpriteKey ? this.images.get(this.prevSpriteKey) || null : null;
+    this.draw();
+  }
+
+  setEdgeBlend({ feather = 0, trim = 0, glowEnabled = false, glowColor = "#a7e1c4" } = {}, immediate = false) {
+    const nextFeather = clamp(Number(feather) || 0, 0, 100);
+    const nextTrim = clamp(Number(trim) || 0, 0, 4);
+    const nextGlow = Boolean(glowEnabled);
+    const nextColor = /^#[0-9a-fA-F]{6}$/.test(glowColor) ? glowColor : "#a7e1c4";
+
+    const bakeChanged = nextFeather !== this.edgeFeather || nextTrim !== this.edgeTrim;
+    this.edgeFeather = nextFeather;
+    this.edgeTrim = nextTrim;
+    this.edgeGlowEnabled = nextGlow;
+    this.edgeGlowColor = nextColor;
+    this.applyEdgeGlowStyle();
+
+    if (!bakeChanged || !this.rawImages.size) return;
+    clearTimeout(this.edgeBlendTimer);
+    if (immediate) {
+      this.reprocessAllSprites();
+    } else {
+      this.edgeBlendTimer = setTimeout(() => {
+        this.reprocessAllSprites();
+      }, 80);
+    }
+  }
+
   triggerBounce(amplitude = 0.055) {
     this.bounceAmp = Math.max(this.bounceAmp, amplitude);
     this.bouncePhase = 0;
@@ -140,6 +381,21 @@ export class Avatar2D {
     this.hoverOverride = expression;
     this.hoverOverrideUntil = performance.now() + durationMs;
     this.triggerBounce(0.042);
+  }
+
+  /**
+   * Pick a matching or random expression from the sprites actually present in the loaded pack.
+   */
+  pickAvailableEmotion(preferred = null) {
+    const optionalKeys = ["excited", "blush", "surprised", "wink", "pout", "sleepy", "angry", "happy"];
+    const available = optionalKeys.filter((k) => this.images.has(k));
+    if (preferred && this.images.has(preferred)) {
+      return preferred;
+    }
+    if (available.length > 0) {
+      return available[Math.floor(Math.random() * available.length)];
+    }
+    return this.images.has("blink") ? "blink" : "idle";
   }
 
   updatePointer(clientX, clientY) {
@@ -183,9 +439,12 @@ export class Avatar2D {
 
   async setPack(pack) {
     this.pack = pack;
+    this.rawImages.clear();
     this.images.clear();
     this.activeSprite = null;
     this.prevSprite = null;
+    this.activeSpriteKey = null;
+    this.prevSpriteKey = null;
     if (pack) {
       await Promise.all(
         Object.entries(pack)
@@ -195,7 +454,7 @@ export class Avatar2D {
               new Promise((resolve) => {
                 const image = new Image();
                 image.onload = () => {
-                  this.images.set(key, image);
+                  this.rawImages.set(key, image);
                   resolve();
                 };
                 image.onerror = () => resolve();
@@ -204,7 +463,8 @@ export class Avatar2D {
           )
       );
     }
-    this.draw();
+    this.applyEdgeGlowStyle();
+    this.reprocessAllSprites();
   }
 
   start() {
@@ -231,23 +491,28 @@ export class Avatar2D {
     return this.images.has("body") && (this.images.has("eyes") || this.images.has("mouth") || this.images.has("hair"));
   }
 
-  pickSprite(blinking, talking) {
+  pickSpriteKey(blinking, talking) {
     const hoverActive = this.hoverOverride && performance.now() < this.hoverOverrideUntil;
     const expr = hoverActive && this.hoverOverride !== "blink" ? this.hoverOverride : this.emotion;
 
     if (blinking && talking && this.images.has("blinkTalk")) {
-      return this.images.get("blinkTalk");
+      return "blinkTalk";
     }
     if (talking && this.images.has("talk")) {
-      return this.images.get("talk");
+      return "talk";
     }
     if (blinking && this.images.has("blink")) {
-      return this.images.get("blink");
+      return "blink";
     }
     if (this.images.has(expr)) {
-      return this.images.get(expr);
+      return expr;
     }
-    return this.images.get("idle") || null;
+    return this.images.has("idle") ? "idle" : null;
+  }
+
+  pickSprite(blinking, talking) {
+    const key = this.pickSpriteKey(blinking, talking);
+    return key ? this.images.get(key) || null : null;
   }
 
   drawImageFitted(ctx, image, cssW, cssH, scaleVal, offsetX, offsetY, tilt, stretchX, stretchY, alpha = 1) {
@@ -393,12 +658,15 @@ export class Avatar2D {
     }
 
     // Flat expression PNGs with 100 ms cross-fade
-    const nextSprite = this.pickSprite(blinking, talking);
+    const nextKey = this.pickSpriteKey(blinking, talking);
+    const nextSprite = nextKey ? this.images.get(nextKey) || null : null;
     if (!nextSprite) return;
 
-    if (nextSprite !== this.activeSprite) {
+    if (nextKey !== this.activeSpriteKey) {
       this.prevSprite = this.activeSprite;
+      this.prevSpriteKey = this.activeSpriteKey;
       this.activeSprite = nextSprite;
+      this.activeSpriteKey = nextKey;
       this.fadeStart = time;
     }
 

@@ -278,17 +278,42 @@
               <option value="lowest">Lowest (max FPS)</option>
             </select>
           </label>
+          <div class="subsection-heading">Edge Blending (2D PNG Cutout)</div>
+          <div class="range-row">
+            <label class="field-label" for="edge-feather-slider">Edge feather / blend</label>
+            <span id="edge-feather-value" class="value-badge">0%</span>
+          </div>
+          <input id="edge-feather-slider" class="range-field" type="range" min="0" max="100" step="5" value="0" />
+          <div class="range-row">
+            <label class="field-label" for="edge-trim-slider">Halo / fringe trim</label>
+            <span id="edge-trim-value" class="value-badge">0 px</span>
+          </div>
+          <input id="edge-trim-slider" class="range-field" type="range" min="0" max="4" step="0.5" value="0" />
+          <div class="edge-glow-row">
+            <label class="check-row" for="edge-glow-toggle">
+              <input id="edge-glow-toggle" type="checkbox" />
+              <span>Edge tint / ambient glow</span>
+            </label>
+            <input id="edge-glow-color" class="color-swatch" type="color" value="#a7e1c4" title="Ambient glow color" />
+          </div>
+          <button id="edge-blend-reset" type="button" class="secondary-button">Reset Edge Blend</button>
         </div>
 
         <div class="section-block">
-          <div class="section-heading">Upload 2D Model (5 PNGs)</div>
+          <div class="section-heading">Upload 2D Model (4 required + 6 optional PNGs)</div>
           <input id="upload-2d-name" class="text-field" placeholder="Model name (e.g. Nova)" autocomplete="off" />
           <div class="upload-grid">
-            <label class="upload-slot">Idle *<input id="file-idle" type="file" accept="image/png" /></label>
-            <label class="upload-slot">Blink *<input id="file-blink" type="file" accept="image/png" /></label>
-            <label class="upload-slot">Talking *<input id="file-talk" type="file" accept="image/png" /></label>
-            <label class="upload-slot">Blink + Talking *<input id="file-blink-talk" type="file" accept="image/png" /></label>
-            <label class="upload-slot optional">Angry (optional)<input id="file-angry" type="file" accept="image/png" /></label>
+            <label class="upload-slot">1. Idle / Neutral *<input id="file-idle" type="file" accept="image/png" /></label>
+            <label class="upload-slot">2. Talking *<input id="file-talk" type="file" accept="image/png" /></label>
+            <label class="upload-slot">3. Blinking *<input id="file-blink" type="file" accept="image/png" /></label>
+            <label class="upload-slot">4. Blinking Talking *<input id="file-blink-talk" type="file" accept="image/png" /></label>
+            <label class="upload-slot optional-half">5. Excited / Sparkly<input id="file-excited" type="file" accept="image/png" /></label>
+            <label class="upload-slot optional-half">6. Blush / Flustered<input id="file-blush" type="file" accept="image/png" /></label>
+            <label class="upload-slot optional-half">7. Surprised<input id="file-surprised" type="file" accept="image/png" /></label>
+            <label class="upload-slot optional-half">8. Smug / Wink<input id="file-wink" type="file" accept="image/png" /></label>
+            <label class="upload-slot optional-half">9. Pout / Annoyed<input id="file-pout" type="file" accept="image/png" /></label>
+            <label class="upload-slot optional-half">10. Sleepy / Tired<input id="file-sleepy" type="file" accept="image/png" /></label>
+            <label class="upload-slot optional">Angry (legacy optional)<input id="file-angry" type="file" accept="image/png" /></label>
           </div>
           <button id="upload-2d-btn" type="button" class="secondary-button">Upload 2D model</button>
           <p id="upload-2d-feedback" class="feedback"></p>
@@ -304,7 +329,31 @@
 
         <div class="section-block">
           <div class="section-heading">Voice & Audio Output (TTS)</div>
-          <label class="field-label" for="tts-engine-select">Speech engine
+          <label class="field-label" for="tts-mode-select">TTS Mode (dual-engine switching)
+            <select id="tts-mode-select" class="select-field">
+              <option value="auto">Auto (Kokoro normal / Edge gaming)</option>
+              <option value="kokoro">Kokoro-82M Only (local female)</option>
+              <option value="edge">Edge Neural Only (near-zero CPU)</option>
+              <option value="sapi">Windows SAPI (offline fallback)</option>
+              <option value="piper">Custom Piper (offline)</option>
+            </select>
+          </label>
+          <div class="check-row">
+            <label><input id="gaming-mode-check" type="checkbox" /> Gaming Mode (force Edge Neural & park Kokoro)</label>
+          </div>
+          <label class="field-label" for="kokoro-voice-select">Kokoro-82M female voice (normal mode)
+            <select id="kokoro-voice-select" class="select-field">
+              <option value="af_heart">af_heart (warm, default)</option>
+              <option value="af_bella">af_bella (soft, bright)</option>
+              <option value="af_sarah">af_sarah (clear, natural)</option>
+              <option value="bf_emma">bf_emma (British female)</option>
+            </select>
+          </label>
+          <div class="button-row">
+            <button id="kokoro-install-btn" type="button" class="secondary-button">Download Kokoro-82M (~337 MB)</button>
+          </div>
+          <p id="kokoro-install-status" class="feedback" role="status"></p>
+          <label class="field-label" for="tts-engine-select">Fallback / manual engine
             <select id="tts-engine-select" class="select-field">
               <option value="edge">Edge Neural (online)</option>
               <option value="sapi">Windows SAPI (offline fallback)</option>

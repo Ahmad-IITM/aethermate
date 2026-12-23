@@ -86,6 +86,60 @@ pub fn warmup_worker(voice: String) {
         .ok();
 }
 
+pub fn park_kokoro() {
+    #[cfg(windows)]
+    if let Some(mutex) = EDGE_WORKER.get() {
+        let is_alive = mutex.lock().map(|g| g.is_some()).unwrap_or(false);
+        if is_alive {
+            thread::spawn(|| {
+                let _ = send_worker_request(serde_json::json!({"cmd": "park_kokoro"}));
+            });
+        }
+    }
+}
+
+#[cfg(windows)]
+fn synthesize_kokoro_wav(
+    text: &str,
+    voice: &str,
+    path: &Path,
+    emotion: &str,
+    vibe: &str,
+    rate: i8,
+    kokoro_dir: Option<&Path>,
+) -> Result<(), String> {
+    let (emo_rate, _, _, _) = line_prosody(vibe, emotion, text);
+    let clean_text = sanitize_tts_text(text);
+    if clean_text.is_empty() {
+        return Err("No speakable text after cleaning symbols/emojis".into());
+    }
+    let pct = (i16::from(rate) + emo_rate).clamp(-22, 22);
+    let speed = (1.0 + f32::from(pct) / 100.0).clamp(0.78, 1.22);
+    let mut req = serde_json::json!({
+        "cmd": "kokoro",
+        "text": clean_text,
+        "voice": if voice.trim().is_empty() { "af_heart" } else { voice.trim() },
+        "speed": speed,
+        "out": path.to_string_lossy(),
+    });
+    if let Some(dir) = kokoro_dir {
+        req["models_dir"] = serde_json::json!(dir.to_string_lossy());
+    }
+    let val = send_worker_request(req)?;
+    if val.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+        let synth_ms = val.get("synth_ms").and_then(|v| v.as_u64()).unwrap_or(0);
+        eprintln!("[TTS Kokoro] synth_ms={synth_ms} voice={voice} emotion={emotion} speed={speed:.2}");
+        return Ok(());
+    }
+    let err = val
+        .get("error")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Kokoro-82M synthesis failed")
+        .to_string();
+    eprintln!("[TTS Kokoro unavailable] {err}");
+    Err(err)
+}
+
 #[cfg(windows)]
 fn send_worker_request(mut req: serde_json::Value) -> Result<serde_json::Value, String> {
     let req_id = WORKER_REQ_ID.fetch_add(1, Ordering::Relaxed);
@@ -128,6 +182,44 @@ impl Drop for TtsActivity {
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TtsEngineUsedEvent {
+    pub engine: String,
+    pub voice: String,
+    pub fallback_reason: Option<String>,
+}
+
+/// Resolve the primary TTS engine & voice from (tts_mode, gaming_mode).
+/// - "auto" + normal mode  -> kokoro (falls back to edge -> sapi)
+/// - "auto" + gaming mode  -> edge   (falls back to sapi; Kokoro stays parked)
+pub fn resolve_engine_and_voice(
+    tts_mode: &str,
+    gaming_mode: bool,
+    kokoro_voice: &str,
+    edge_voice: &str,
+) -> (&'static str, String) {
+    let k_voice = if kokoro_voice.trim().is_empty() {
+        "af_heart"
+    } else {
+        kokoro_voice.trim()
+    };
+    let e_voice = if edge_voice.trim().is_empty() || edge_voice == "female" {
+        "en-US-AriaNeural"
+    } else {
+        edge_voice.trim()
+    };
+    match tts_mode {
+        "auto" if gaming_mode => ("edge", e_voice.to_string()),
+        "auto" => ("kokoro", k_voice.to_string()),
+        "kokoro" => ("kokoro", k_voice.to_string()),
+        "edge" => ("edge", e_voice.to_string()),
+        "piper" => ("piper", String::new()),
+        "sapi" => ("sapi", "female".to_string()),
+        _ => ("edge", e_voice.to_string()),
+    }
+}
+
 /// Stable 64-bit FNV-1a hash for TTS cache keys (no extra crate needed).
 fn fnv1a_hex(input: &str) -> String {
     let mut hash: u64 = 0xcbf29ce484222325;
@@ -163,19 +255,249 @@ fn cache_key_path(engine: &str, voice: &str, emotion: &str, rate: i8, pitch: i8,
 }
 
 /// Emotion -> (rate_delta %, pitch_delta Hz, volume_delta %, SSML express-as style).
-/// Kept within a tight, natural tempo window so speech never rushes, drags, or breaks.
+/// Slows down for calm/sad/sleepy/blush/thinking and speeds up for excited/surprised/happy
+/// while staying inside a natural, artifact-free tempo window.
 pub fn emotion_prosody(emotion: &str) -> (i16, i16, i16, &'static str) {
     match emotion {
-        "happy" => (4, 3, 0, "cheerful"),
-        "excited" => (6, 6, 3, "excited"),
-        "sad" => (-4, -5, -3, "sad"),
-        "blush" => (-2, 2, 0, "affectionate"),
-        "encouraging" => (3, 2, 0, "friendly"),
-        "surprised" => (5, 6, 2, "cheerful"),
-        "thinking" => (-3, -2, -1, "gentle"),
-        "calm" => (-4, -3, -2, "calm"),
+        "happy" => (6, 4, 1, "cheerful"),
+        "excited" => (10, 7, 3, "excited"),
+        "sad" => (-10, -5, -4, "sad"),
+        "blush" => (-6, 3, -1, "affectionate"),
+        "flirty" => (-11, -4, -1, "whispering"),
+        "encouraging" => (4, 3, 1, "friendly"),
+        "surprised" => (9, 8, 2, "cheerful"),
+        "wink" => (3, 3, 0, "cheerful"),
+        "pout" => (-4, 2, 1, "disgruntled"),
+        "angry" => (5, 1, 3, "angry"),
+        "sleepy" => (-14, -5, -5, "calm"),
+        "thinking" => (-7, -2, -1, "gentle"),
+        "calm" => (-8, -3, -3, "calm"),
         _ => (0, 0, 0, "general"),
     }
+}
+
+/// Analyze sentence punctuation and tone cues -> (rate_delta %, pitch_delta Hz, volume_delta %).
+pub fn sentence_prosody_delta(text: &str) -> (i16, i16, i16) {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return (0, 0, 0);
+    }
+    let lower = trimmed.to_lowercase();
+    let mut rate: i16 = 0;
+    let mut pitch: i16 = 0;
+    let mut volume: i16 = 0;
+
+    let has_multi_bang = trimmed.contains("!!") || trimmed.contains("!?") || trimmed.contains("?!");
+    let has_bang = trimmed.contains('!');
+    let has_question = trimmed.ends_with('?') || trimmed.contains("? ");
+    let has_ellipsis = trimmed.contains("...") || trimmed.contains('…');
+    let has_tilde = trimmed.contains('~');
+
+    // Exclamations & high-energy punchlines speed up and brighten.
+    if has_multi_bang {
+        rate += 6;
+        pitch += 3;
+        volume += 2;
+    } else if has_bang {
+        rate += 4;
+        pitch += 2;
+        volume += 1;
+        if trimmed.chars().count() <= 24 {
+            rate += 2;
+        }
+    }
+
+    // All-caps hype word (e.g. "WAIT", "WHOA", "CLUTCH", "NICE") adds a quick burst.
+    let has_caps_hype = trimmed
+        .split(|c: char| !c.is_alphabetic())
+        .any(|w| w.len() >= 3 && w.chars().all(|c| c.is_ascii_uppercase()) && w != "GPU" && w != "API" && w != "TTS");
+    if has_caps_hype {
+        rate += 2;
+        pitch += 1;
+    }
+
+    // Genuine questions lift pitch slightly.
+    if has_question && !has_multi_bang {
+        rate += 1;
+        pitch += 3;
+    }
+
+    // Trailing ellipsis / playful "~" drawl slows the line down.
+    if has_ellipsis {
+        rate -= 5;
+        pitch -= 1;
+        volume -= 1;
+    } else if has_tilde {
+        rate -= 3;
+        pitch += 1;
+    }
+
+    // Hesitation / whisper / sleepy lexical cues.
+    if lower.contains("yawn") || lower.contains("sleepy") || lower.contains("doze") {
+        rate -= 5;
+        pitch -= 2;
+        volume -= 2;
+    } else if lower.contains("shh")
+        || lower.contains("i-it")
+        || lower.contains("h-hey")
+        || lower.contains("hmph")
+        || trimmed.starts_with('*')
+    {
+        rate -= 4;
+        volume -= 2;
+    }
+
+    (rate.clamp(-10, 8), pitch.clamp(-4, 4), volume.clamp(-5, 4))
+}
+
+/// Combined (vibe, emotion, sentence) prosody -> (rate_delta %, pitch_delta Hz, volume_delta %, style).
+pub fn line_prosody(vibe: &str, emotion: &str, text: &str) -> (i16, i16, i16, &'static str) {
+    let (base_r, base_p, base_v, style) = vibe_and_emotion_prosody(vibe, emotion);
+    let (sent_r, sent_p, sent_v) = sentence_prosody_delta(text);
+    (
+        (base_r + sent_r).clamp(-22, 18),
+        (base_p + sent_p).clamp(-14, 14),
+        (base_v + sent_v).clamp(-12, 8),
+        style,
+    )
+}
+
+/// Strip emojis, kaomoji, markdown noise, underscores, standalone hyphens,
+/// tildes, and stray/duplicate commas so TTS never reads punctuation names aloud.
+pub fn sanitize_tts_text(text: &str) -> String {
+    let mut s = text.replace('…', "...").replace('—', ", ").replace('–', ", ");
+    // Replace smart quotes/apostrophes with plain ASCII
+    s = s
+        .replace(['\u{2018}', '\u{2019}', '\u{2032}'], "'")
+        .replace(['\u{201C}', '\u{201D}'], "\"");
+
+    // Remove kaomoji / parenthesized symbol blocks that contain non-ASCII or symbol-only chars
+    let mut no_kaomoji = String::with_capacity(s.len());
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '(' {
+            if let Some(rel_end) = chars[i + 1..].iter().position(|&c| c == ')') {
+                let end = i + 1 + rel_end;
+                let inner: String = chars[i + 1..end].iter().collect();
+                let has_ascii_word = inner.chars().any(|c| c.is_ascii_alphanumeric());
+                let has_non_ascii_symbol = inner
+                    .chars()
+                    .any(|c| !c.is_ascii() && !c.is_alphabetic() || (c as u32) >= 0x02B0);
+                // Drop pure kaomoji like "( •̀ᴗ•́ )و" or "(⁄ ⁄>⁄ ▽ ⁄<⁄ ⁄)"
+                if !has_ascii_word || has_non_ascii_symbol {
+                    i = end + 1;
+                    // Also drop trailing single combining/kaomoji hand char like "و"
+                    if i < chars.len() && (chars[i] as u32) == 0x0648 {
+                        i += 1;
+                    }
+                    no_kaomoji.push(' ');
+                    continue;
+                }
+            }
+        }
+        no_kaomoji.push(chars[i]);
+        i += 1;
+    }
+
+    // Keep only speakable Latin letters, digits, whitespace, and safe prose punctuation.
+    // Strips emojis, dingbats, variation selectors, ZWJ, CJK/symbol kaomoji, tildes, etc.
+    let mut filtered = String::with_capacity(no_kaomoji.len());
+    for c in no_kaomoji.chars() {
+        match c {
+            'a'..='z' | 'A'..='Z' | '0'..='9' => filtered.push(c),
+            // Accented Latin letters (e.g. café, naïve)
+            '\u{00C0}'..='\u{024F}' if c.is_alphabetic() => filtered.push(c),
+            '\'' | '.' | '!' | '?' | ',' | ':' | ';' | ' ' | '\t' | '\n' | '\r' => {
+                filtered.push(c);
+            }
+            // Convert underscore, hyphen, slash, pipe, backslash, tilde, brackets, etc. to spaces
+            // so TTS pauses naturally instead of saying "underscore", "hyphen", "tilde", etc.
+            '_' | '-' | '/' | '\\' | '|' | '~' | '*' | '`' | '#' | '^' | '<' | '>' | '[' | ']'
+            | '{' | '}' | '(' | ')' | '+' | '=' | '@' | '&' | '%' => {
+                filtered.push(' ');
+            }
+            // Drop everything else (all emojis, pictographs, dingbats, ZWJ, skin tones, etc.)
+            _ => {}
+        }
+    }
+
+    // Normalize common ASCII emoticons like "> <", ":3", "o o" already partially broken up
+    // Collapse whitespace first
+    let mut collapsed = String::with_capacity(filtered.len());
+    let mut prev_space = false;
+    for c in filtered.chars() {
+        if c.is_whitespace() {
+            if !prev_space {
+                collapsed.push(' ');
+                prev_space = true;
+            }
+        } else {
+            collapsed.push(c);
+            prev_space = false;
+        }
+    }
+
+    // Clean punctuation spacing and duplicate commas/marks so TTS never pronounces "comma"
+    let mut cleaned = String::with_capacity(collapsed.len());
+    for c in collapsed.chars() {
+        match c {
+            ',' => {
+                // Remove space before comma
+                while cleaned.ends_with(' ') {
+                    cleaned.pop();
+                }
+                // Skip leading, duplicate, or post-punctuation commas
+                let prev = cleaned.chars().last();
+                if matches!(prev, None | Some(',') | Some('.') | Some('!') | Some('?') | Some(':') | Some(';')) {
+                    continue;
+                }
+                cleaned.push(',');
+            }
+            '.' | '!' | '?' => {
+                while cleaned.ends_with(' ') || cleaned.ends_with(',') {
+                    cleaned.pop();
+                }
+                // Collapse repeated ! / ? and cap dots at 3 ("...")
+                if c == '.' {
+                    let dot_run = cleaned.chars().rev().take_while(|&ch| ch == '.').count();
+                    if dot_run >= 3 {
+                        continue;
+                    }
+                } else if cleaned.ends_with(c) {
+                    continue;
+                }
+                cleaned.push(c);
+            }
+            ':' | ';' => {
+                while cleaned.ends_with(' ') || cleaned.ends_with(',') {
+                    cleaned.pop();
+                }
+                let prev = cleaned.chars().last();
+                if matches!(prev, None | Some(':') | Some(';')) {
+                    continue;
+                }
+                // Skip standalone emoticon colons if not followed by alphanumeric later
+                cleaned.push(' ');
+            }
+            ' ' => {
+                if !cleaned.is_empty() && !cleaned.ends_with(' ') {
+                    cleaned.push(' ');
+                }
+            }
+            _ => cleaned.push(c),
+        }
+    }
+
+    // Trim trailing stray commas/spaces/periods-only
+    let result = cleaned
+        .trim_matches(|c: char| c.is_whitespace() || c == ',' || c == '\'')
+        .to_string();
+
+    if !result.chars().any(|c| c.is_alphanumeric()) {
+        return String::new();
+    }
+    result
 }
 
 /// Group consecutive sentences into natural chunks up to ~200 chars so Edge Neural
@@ -429,10 +751,14 @@ fn voice_select_ps(voice: &str) -> String {
 
 #[cfg(windows)]
 fn synthesize_sapi_wav(text: &str, voice: &str, path: &Path, emotion: &str, rate: i8) -> Result<(), String> {
-    let (emo_rate, _, _, _) = emotion_prosody(emotion);
+    let (emo_rate, _, _, _) = line_prosody("default", emotion, text);
+    let clean_text = sanitize_tts_text(text);
+    if clean_text.is_empty() {
+        return Err("No speakable text after cleaning symbols/emojis".into());
+    }
     // Map percentage rate into SAPI's -10..10 scale
-    let sapi_rate = ((i16::from(rate) + emo_rate) / 5).clamp(-10, 10);
-    let safe_text = text.replace('\'', "''");
+    let sapi_rate = ((i16::from(rate) + emo_rate) / 4).clamp(-10, 10);
+    let safe_text = clean_text.replace('\'', "''");
     let safe_path = path.to_string_lossy().replace('\'', "''");
     let script = format!(
         "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; {}; $s.Rate = {}; $s.SetOutputToWaveFile('{}'); $s.Speak('{}'); $s.Dispose()",
@@ -526,6 +852,69 @@ async def handle_warmup(req):
     except Exception as exc:
         await send_json({"id": req_id, "ok": False, "error": f"{type(exc).__name__}: {exc}"})
 
+_kokoro_instance = None
+
+def _find_kokoro_files(hint_dir=None):
+    import os
+    candidates = []
+    if hint_dir:
+        candidates.append(hint_dir)
+    candidates.append(os.path.join(os.getcwd(), "models", "kokoro"))
+    candidates.append(os.path.join(os.getcwd(), "..", "models", "kokoro"))
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        candidates.append(os.path.join(appdata, "com.aethermate.desktop", "models", "kokoro"))
+    for d in candidates:
+        model_p = os.path.join(d, "kokoro-v1.0.onnx")
+        voices_p = os.path.join(d, "voices-v1.0.bin")
+        if os.path.isfile(model_p) and os.path.isfile(voices_p):
+            return model_p, voices_p
+    return None, None
+
+def _unload_kokoro():
+    global _kokoro_instance
+    if _kokoro_instance is not None:
+        _kokoro_instance = None
+        import gc
+        gc.collect()
+
+async def handle_kokoro_synth(req):
+    global _kokoro_instance
+    req_id = req.get("id", 0)
+    t0 = time.perf_counter()
+    try:
+        try:
+            from kokoro_onnx import Kokoro
+        except Exception as exc:
+            await send_json({"id": req_id, "ok": False, "error": f"kokoro_onnx not installed: {exc}"})
+            return
+        if _kokoro_instance is None:
+            model_p, voices_p = _find_kokoro_files(req.get("models_dir"))
+            if not model_p or not voices_p:
+                await send_json({"id": req_id, "ok": False, "error": "Kokoro model files (kokoro-v1.0.onnx / voices-v1.0.bin) not found in models/kokoro"})
+                return
+            _kokoro_instance = Kokoro(model_p, voices_p)
+        text = req["text"]
+        voice = req.get("voice", "af_heart")
+        speed = max(0.75, min(1.25, float(req.get("speed", 1.0))))
+        out = req["out"]
+        samples, sample_rate = _kokoro_instance.create(text, voice=voice, speed=speed, lang="en-us")
+        import array
+        pcm16 = array.array("h", (max(-32767, min(32767, int(float(s) * 32767.0))) for s in samples))
+        with wave.open(out, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(int(sample_rate))
+            wf.writeframes(pcm16.tobytes())
+        await send_json({
+            "id": req_id,
+            "ok": True,
+            "engine": "kokoro",
+            "synth_ms": int((time.perf_counter() - t0) * 1000),
+        })
+    except Exception as exc:
+        await send_json({"id": req_id, "ok": False, "error": f"{type(exc).__name__}: {exc}"})
+
 async def main():
     await send_json({"ok": True, "ready": True, "version": getattr(edge_tts, "__version__", "unknown")})
     loop = asyncio.get_running_loop()
@@ -544,8 +933,19 @@ async def main():
             continue
         cmd = req.get("cmd", "synth")
         if cmd == "quit":
+            _unload_kokoro()
             break
-        task = asyncio.create_task(handle_warmup(req) if cmd == "warmup" else handle_synth(req))
+        if cmd == "park_kokoro":
+            _unload_kokoro()
+            await send_json({"id": req.get("id", 0), "ok": True, "parked": True})
+            continue
+        if cmd == "warmup":
+            coro = handle_warmup(req)
+        elif cmd == "kokoro":
+            coro = handle_kokoro_synth(req)
+        else:
+            coro = handle_synth(req)
+        task = asyncio.create_task(coro)
         tasks.add(task)
         task.add_done_callback(tasks.discard)
     if tasks:
@@ -729,13 +1129,23 @@ fn ensure_edge_worker(guard: &mut Option<EdgeWorker>) -> Result<&mut EdgeWorker,
 /// Map (vibe, emotion) -> (rate_delta %, pitch_delta Hz, volume_delta %, SSML express-as style).
 /// Kept within a safe natural window so Edge TTS stays steady and never breaks.
 pub fn vibe_and_emotion_prosody(vibe: &str, emotion: &str) -> (i16, i16, i16, &'static str) {
-    let is_flirty = vibe == "flirty" || matches!(emotion, "flirty" | "blush");
-    if is_flirty {
-        return (-12, -5, 0, "whispering");
+    let high_energy = matches!(emotion, "excited" | "surprised" | "angry");
+    if (vibe == "flirty" || vibe == "sultry") && !high_energy {
+        let base = if vibe == "sultry" { -13 } else { -11 };
+        return (base, -5, 0, "whispering");
+    }
+    if matches!(emotion, "flirty") {
+        return (-11, -4, -1, "whispering");
     }
     match vibe {
-        "cute" => (5, 6, 1, "cheerful"),
-        "calm" => (-6, -3, -4, "calm"),
+        "cute" => {
+            let (er, ep, ev, s) = emotion_prosody(emotion);
+            ((er + 4).clamp(-12, 16), (ep + 4).clamp(-6, 12), (ev + 1).clamp(-8, 6), s)
+        }
+        "calm" => {
+            let (er, ep, ev, s) = emotion_prosody(emotion);
+            ((er - 5).clamp(-18, 10), (ep - 2).clamp(-10, 8), (ev - 3).clamp(-10, 4), s)
+        }
         _ => emotion_prosody(emotion),
     }
 }
@@ -812,11 +1222,18 @@ fn synthesize_edge_wav(
     rate: i8,
     pitch: i8,
 ) -> Result<(), String> {
-    let (emotion_rate, emotion_pitch, emotion_volume, _style) = vibe_and_emotion_prosody(vibe, emotion);
-    // Keep final tempo tightly bounded (-15%..+12%) so Edge TTS stays steady and never breaks
-    let rate_val = (i16::from(rate) + emotion_rate).clamp(-15, 12);
-    let pitch_val = (i16::from(pitch) * 2 + emotion_pitch).clamp(-12, 12);
+    let (emotion_rate, emotion_pitch, emotion_volume, _style) = line_prosody(vibe, emotion, text);
+    let clean_text = sanitize_tts_text(text);
+    if clean_text.is_empty() {
+        return Err("No speakable text after cleaning symbols/emojis".into());
+    }
+    // Bounded tempo (-22%..+18%) gives clear slow/fast emotion contrast while keeping Edge TTS steady
+    let rate_val = (i16::from(rate) + emotion_rate).clamp(-22, 18);
+    let pitch_val = (i16::from(pitch) * 2 + emotion_pitch).clamp(-14, 14);
     let volume_val = emotion_volume.clamp(-20, 15);
+    eprintln!(
+        "[TTS prosody] emotion={emotion} vibe={vibe} rate={rate_val:+}% pitch={pitch_val:+}Hz vol={volume_val:+}%"
+    );
     let resolved_voice = match voice {
         "female" | "" => "en-US-AriaNeural",
         "male" => "en-US-GuyNeural",
@@ -827,7 +1244,7 @@ fn synthesize_edge_wav(
     let t_req = Instant::now();
     let req = serde_json::json!({
         "cmd": "synth",
-        "text": text,
+        "text": clean_text,
         "voice": resolved_voice,
         "rate": format!("{rate_val:+}%"),
         "pitch": format!("{pitch_val:+}Hz"),
@@ -1394,6 +1811,14 @@ fn synthesize_cached_wav(
     if let Ok(map) = mem_cache.lock() {
         if let Some(bytes) = map.get(&raw_key) {
             eprintln!("[TTS timing] cache_hit=memory bytes={}", bytes.len());
+            let _ = app.emit(
+                "tts-engine-used",
+                TtsEngineUsedEvent {
+                    engine: engine.to_string(),
+                    voice: voice.to_string(),
+                    fallback_reason: None,
+                },
+            );
             return Ok(bytes.clone());
         }
     }
@@ -1405,6 +1830,14 @@ fn synthesize_cached_wav(
     if let Ok(bytes) = fs::read(&cache_path) {
         if bytes.len() > 44 {
             eprintln!("[TTS timing] cache_hit=disk bytes={}", bytes.len());
+            let _ = app.emit(
+                "tts-engine-used",
+                TtsEngineUsedEvent {
+                    engine: engine.to_string(),
+                    voice: voice.to_string(),
+                    fallback_reason: None,
+                },
+            );
             if let Ok(mut map) = mem_cache.lock() {
                 if map.len() >= MEM_CACHE_LIMIT {
                     if let Some(k) = map.keys().next().cloned() {
@@ -1420,20 +1853,70 @@ fn synthesize_cached_wav(
         let _ = fs::create_dir_all(parent);
     }
 
+    let kokoro_dir = std::env::current_dir()
+        .ok()
+        .map(|cwd| {
+            let root = if cwd.file_name().and_then(|n| n.to_str()) == Some("src-tauri") {
+                cwd.parent().unwrap_or(&cwd).to_path_buf()
+            } else {
+                cwd
+            };
+            root.join("models").join("kokoro")
+        })
+        .filter(|d| d.join("kokoro-v1.0.onnx").is_file() && d.join("voices-v1.0.bin").is_file())
+        .or_else(|| {
+            std::env::var_os("APPDATA")
+                .map(|a| PathBuf::from(a).join("com.aethermate.desktop").join("models").join("kokoro"))
+        });
+
     let tmp_path = cache_path.with_extension("tmp.wav");
-    let synth_res = match engine {
-        "edge" => match synthesize_edge_wav(text, voice, &tmp_path, emotion, vibe, rate, pitch) {
-            Ok(()) => Ok(()),
-            Err(edge_error) => {
-                eprintln!("[TTS fallback] {edge_error}");
-                let _ = app.emit("tts-fallback", edge_error);
-                synthesize_sapi_wav(text, voice, &tmp_path, emotion, rate)
+    let (used_engine, used_voice, fallback_reason): (&str, String, Option<String>) = match engine {
+        "kokoro" => match synthesize_kokoro_wav(text, voice, &tmp_path, emotion, vibe, rate, kokoro_dir.as_deref()) {
+            Ok(()) => ("kokoro", voice.to_string(), None),
+            Err(kokoro_err) => {
+                eprintln!("[TTS fallback] Kokoro -> Edge: {kokoro_err}");
+                let edge_voice = "en-US-AriaNeural";
+                match synthesize_edge_wav(text, edge_voice, &tmp_path, emotion, vibe, rate, pitch) {
+                    Ok(()) => {
+                        let _ = app.emit("tts-fallback", format!("Kokoro unavailable ({kokoro_err}); using Edge Neural."));
+                        ("edge", edge_voice.to_string(), Some(kokoro_err))
+                    }
+                    Err(edge_err) => {
+                        let reason = format!("Kokoro ({kokoro_err}) & Edge ({edge_err}) failed; using SAPI.");
+                        eprintln!("[TTS fallback] {reason}");
+                        let _ = app.emit("tts-fallback", reason.clone());
+                        synthesize_sapi_wav(text, "female", &tmp_path, emotion, rate)?;
+                        ("sapi", "female".to_string(), Some(reason))
+                    }
+                }
             }
         },
-        "piper" => synthesize_piper_wav(text, piper_executable, piper_model, &tmp_path),
-        _ => synthesize_sapi_wav(text, voice, &tmp_path, emotion, rate),
+        "edge" => match synthesize_edge_wav(text, voice, &tmp_path, emotion, vibe, rate, pitch) {
+            Ok(()) => ("edge", voice.to_string(), None),
+            Err(edge_error) => {
+                eprintln!("[TTS fallback] {edge_error}");
+                let _ = app.emit("tts-fallback", edge_error.clone());
+                synthesize_sapi_wav(text, voice, &tmp_path, emotion, rate)?;
+                ("sapi", "female".to_string(), Some(edge_error))
+            }
+        },
+        "piper" => {
+            synthesize_piper_wav(text, piper_executable, piper_model, &tmp_path)?;
+            ("piper", piper_model.to_string(), None)
+        }
+        _ => {
+            synthesize_sapi_wav(text, voice, &tmp_path, emotion, rate)?;
+            ("sapi", voice.to_string(), None)
+        }
     };
-    synth_res?;
+    let _ = app.emit(
+        "tts-engine-used",
+        TtsEngineUsedEvent {
+            engine: used_engine.to_string(),
+            voice: used_voice,
+            fallback_reason,
+        },
+    );
     let bytes = fs::read(&tmp_path).map_err(|e| format!("Could not read synthesized WAV: {e}"))?;
     // Cache short lines (<= 160 chars) in memory + disk for instant 0 ms replay
     if text.chars().count() <= 160 && bytes.len() > 44 {
@@ -1562,7 +2045,7 @@ pub fn speak_with_options(
     piper_model: String,
     volume_percent: u8,
 ) -> Result<(), String> {
-    if text.trim().is_empty() {
+    if text.trim().is_empty() || sanitize_tts_text(&text).is_empty() {
         return Ok(());
     }
     let deep_sultry = vibe == "sultry";
@@ -1717,9 +2200,42 @@ mod tests {
     #[test]
     fn emotion_prosody_maps_distinct_values() {
         let (happy_r, _, _, happy_s) = emotion_prosody("happy");
+        let (excited_r, _, _, excited_s) = emotion_prosody("excited");
         let (sad_r, _, _, sad_s) = emotion_prosody("sad");
+        let (sleepy_r, _, _, sleepy_s) = emotion_prosody("sleepy");
+        let (pout_r, _, _, pout_s) = emotion_prosody("pout");
+        assert!(excited_r > happy_r);
         assert!(happy_r > sad_r);
+        assert!(sleepy_r < sad_r);
         assert_eq!(happy_s, "cheerful");
+        assert_eq!(excited_s, "excited");
         assert_eq!(sad_s, "sad");
+        assert_eq!(sleepy_s, "calm");
+        assert_eq!(pout_s, "disgruntled");
+        assert!(pout_r < 0);
+    }
+
+    #[test]
+    fn sentence_prosody_matches_sentence_type() {
+        let (bang_r, bang_p, _) = sentence_prosody_delta("WAIT — nice clutch!!");
+        let (ellipsis_r, _, _) = sentence_prosody_delta("Yawn… five more minutes...");
+        let (_, q_p, _) = sentence_prosody_delta("Ready for another round?");
+        assert!(bang_r > 0 && bang_p > 0);
+        assert!(ellipsis_r < -5);
+        assert!(q_p > 0);
+        let (fast_total, _, _, _) = line_prosody("default", "excited", "Clutch time!!");
+        let (slow_total, _, _, _) = line_prosody("default", "sleepy", "Yawn… sleepy~");
+        assert!(fast_total > slow_total + 20);
+    }
+
+    #[test]
+    fn sanitizes_emojis_kaomoji_and_punctuation() {
+        let out = sanitize_tts_text("Look at you! ✨ ( •̀ᴗ•́ )و");
+        assert_eq!(out, "Look at you!");
+        let out2 = sanitize_tts_text("locked-in_mode ,, ready -- go~ 😘");
+        assert_eq!(out2, "locked in mode, ready go");
+        let out3 = sanitize_tts_text("Stop grinning. (⁄ ⁄>⁄ ▽ ⁄<⁄ ⁄)");
+        assert_eq!(out3, "Stop grinning.");
+        assert_eq!(sanitize_tts_text("✨ 👀 💢"), "");
     }
 }

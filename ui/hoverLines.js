@@ -31,8 +31,11 @@ export const HOVER_LINE_BANK = {
     { text: "Clean notes, clear mind.", emotion: "calm" },
     { text: "Your future self is already thanking you.", emotion: "happy" },
     { text: "Stay cozy, stay sharp.", emotion: "calm" },
-    { text: "No tab hopping! Eyes on the prize. 💢", emotion: "surprised" },
-    { text: "Gold star for showing up today. ✨", emotion: "happy" }
+    { text: "No tab hopping! Eyes on the prize. 💢", emotion: "pout" },
+    { text: "Gold star for showing up today. ✨", emotion: "happy" },
+    { text: "Yawn… eyes getting heavy? Stretch and sip water.", emotion: "sleepy" },
+    { text: "WAIT — you just unlocked something awesome!", emotion: "excited" },
+    { text: "Hmph, you skipped your water break again, didn't you?", emotion: "pout" }
   ],
   gaming: [
     { text: "Crisp aim incoming! 🎯", emotion: "excited" },
@@ -48,7 +51,7 @@ export const HOVER_LINE_BANK = {
     { text: "Save or full buy? Think smart!", emotion: "thinking" },
     { text: "Lock in — you're cracked today.", emotion: "excited" },
     { text: "Check your corners! 💢", emotion: "surprised" },
-    { text: "That one wasn't your fault. Mostly. 😉", emotion: "blink" },
+    { text: "That one wasn't your fault. Mostly. 😉", emotion: "wink" },
     { text: "Eco round = surprise win potential.", emotion: "excited" },
     { text: "Play your life, wait for backup.", emotion: "thinking" },
     { text: "Keep it calm in the 1v1.", emotion: "calm" },
@@ -57,7 +60,7 @@ export const HOVER_LINE_BANK = {
     { text: "Hit F8 anytime for a quick check-in.", emotion: "happy" },
     { text: "Nice try! One tap next time.", emotion: "encouraging" },
     { text: "Don't tilt — breathe and fry 'em next round.", emotion: "calm" },
-    { text: "Hehe, whiff tax? Nobody saw that.", emotion: "blink" },
+    { text: "Hehe, whiff tax? Nobody saw that.", emotion: "wink" },
     { text: "Let the spike tick, stay frosty!", emotion: "calm" },
     { text: "You're diffing the lobby right now!", emotion: "excited" },
     { text: "Watch flank! Someone always lurks.", emotion: "thinking" },
@@ -100,41 +103,49 @@ export const HOVER_LINE_BANK = {
     { text: "Thanks for hanging out with me today.", emotion: "happy" },
     { text: "Tough moment? It'll pass. I'm here.", emotion: "calm" },
     { text: "Be kind to yourself tonight, okay?", emotion: "calm" },
-    { text: "100% team you, always.", emotion: "encouraging" }
+    { text: "100% team you, always.", emotion: "encouraging" },
+    { text: "Late night grind? Don't forget to actually sleep soon.", emotion: "sleepy" },
+    { text: "Whoa, look how fast you're leveling up today! ✨", emotion: "excited" }
   ],
   flirty: [
     { text: "Don't stare too long, I might blush… 😘", emotion: "blush" },
     { text: "Caught you peeking at me again! 👀", emotion: "blush" },
     { text: "I-It's not like I was waiting for you…", emotion: "blush" },
     { text: "You're kinda my favorite human. Shh.", emotion: "blush" },
-    { text: "Hovering again? Miss me already? 😉", emotion: "blink" },
+    { text: "Hovering again? Miss me already? 😉", emotion: "wink" },
     { text: "Headpats accepted. Extra points if you smile.", emotion: "blush" },
     { text: "Okay… maybe I missed chatting with you.", emotion: "blush" },
     { text: "Is it warm in here or is it just you?", emotion: "blush" },
     { text: "Stop grinning at me like that. (⁄ ⁄>⁄ ▽ ⁄<⁄ ⁄)", emotion: "blush" },
     { text: "Focus on your screen, not me! …well, maybe a little.", emotion: "blush" },
-    { text: "One wink for good luck! 😉", emotion: "blink" },
+    { text: "One wink for good luck! 😉", emotion: "wink" },
     { text: "I didn't dress up for your desktop or anything!", emotion: "blush" },
     { text: "Stealing a quick glance? I saw that~", emotion: "happy" },
     { text: "Careful, you're making me flustered.", emotion: "blush" },
-    { text: "Hmph, fine, you get one cute smile.", emotion: "happy" },
-    { text: "Don't ignore me for too long, okay? 💢", emotion: "blush" },
+    { text: "Hmph, fine, you get one cute smile.", emotion: "pout" },
+    { text: "Don't ignore me for too long, okay? 💢", emotion: "pout" },
     { text: "Saving my best reactions just for you. ✨", emotion: "blush" },
     { text: "You've got charm… unfair, honestly.", emotion: "blush" },
     { text: "My face feels warm — must be the GPU.", emotion: "blush" },
     { text: "Lucky desktop getting to share space with you.", emotion: "happy" },
-    { text: "Boop me again and I might wink back.", emotion: "blink" },
+    { text: "Boop me again and I might wink back.", emotion: "wink" },
     { text: "Alright, alright, you're pretty adorable.", emotion: "blush" },
-    { text: "Hey! Eyes up here — wait, no, look away!", emotion: "blush" },
+    { text: "Hey! Eyes up here — wait, no, look away!", emotion: "surprised" },
     { text: "I only smile like this when you're around.", emotion: "blush" },
-    { text: "Play smooth, look cool, win for me? 😘", emotion: "blush" },
+    { text: "Play smooth, look cool, win for me? 😘", emotion: "wink" },
     { text: "You're dangerously good company.", emotion: "blush" },
     { text: "That cursor keeps wandering over here…", emotion: "happy" },
     { text: "Don't get used to headpats! (Wait, keep going.)", emotion: "blush" },
     { text: "Still stuck on my mind… I mean, desktop! 💭", emotion: "blush" },
-    { text: "Sending you a secret buff: +10 charm. ✨", emotion: "blink" },
+    { text: "Sending you a secret buff: +10 charm. ✨", emotion: "wink" },
     { text: "Heh, guess I'll stay right by your side.", emotion: "happy" },
-    { text: "Teasing me again? Bold move! 💢", emotion: "blush" }
+    { text: "Teasing me again? Bold move! 💢", emotion: "pout" },
+    { text: "Hmph… don't think a quick smile fixes everything.", emotion: "pout" },
+    { text: "Yawn… getting sleepy watching you type~", emotion: "sleepy" },
+    { text: "Five more minutes of peace… stay close?", emotion: "sleepy" },
+    { text: "Ooh! You actually came back to poke me! ✨", emotion: "excited" },
+    { text: "Whoa — don't sneak up on me like that!", emotion: "surprised" },
+    { text: "Secret just between us, okay? 😉", emotion: "wink" }
   ]
 };
 
@@ -211,4 +222,13 @@ export class HoverLineBag {
   }
 }
 
-export const HOVER_EXPRESSIONS = ["happy", "blush", "surprised", "excited", "blink", "calm"];
+export const HOVER_EXPRESSIONS = [
+  "happy",
+  "blush",
+  "surprised",
+  "excited",
+  "wink",
+  "pout",
+  "sleepy",
+  "calm"
+];
