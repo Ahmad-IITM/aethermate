@@ -1,6 +1,6 @@
 import "./style.css";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { listen, emit } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Avatar2D, DEFAULT_AVATAR_PACK } from "./renderer2d.js";
 import { HoverLineBag, DEFAULT_IDLE_CATEGORIES, HOVER_EXPRESSIONS } from "./hoverLines.js";
@@ -278,7 +278,7 @@ function triggerOfflineCue(durationMs = 4000, forcedLine = null, source = "idle"
 function resetIdleLineTimer() {
   clearTimeout(state.idleLineTimer);
   state.idleLineTimer = null;
-  if (windowMode !== "main" || !state.settings?.masterEnabled || !state.settings?.idleLinesEnabled) return;
+  if (windowMode !== "main" || !state.settings?.idleLinesEnabled) return;
   const baseMs = Math.max(10, Math.min(300, Number(state.settings.idleLinesIntervalSec) || 30)) * 1000;
   // Natural ±35% jitter so idle cues feel organic instead of rigidly every 30s
   const jitteredMs = Math.round(baseMs * (0.65 + Math.random() * 0.7));
@@ -287,7 +287,7 @@ function resetIdleLineTimer() {
       || /^(INPUT|TEXTAREA)$/.test(document.activeElement?.tagName || "");
     const recentSpeech = Date.now() - state.lastSpeechEndedAt < 5000;
     const recentInteraction = Date.now() - state.lastInteractionAt < 6000;
-    if (!typingNow && !state.ttsPlaying && !state.recording && !recentSpeech && !recentInteraction && state.settings?.masterEnabled) {
+    if (!typingNow && !state.ttsPlaying && !state.recording && !recentSpeech && !recentInteraction) {
       triggerOfflineCue(4000, null, "idle");
     }
     resetIdleLineTimer();
@@ -854,6 +854,7 @@ function paintState() {
   }
   $("#menu-ct-state").textContent = s.clickThrough ? "On" : "Off";
   $("#menu-ct-state").classList.toggle("on", Boolean(s.clickThrough));
+  avatar2d?.setCursorDisabled(Boolean(s.clickThrough));
 
   setStatus(s.masterEnabled ? "Ready when you are" : "Companion off", s.masterEnabled);
   updateProactiveTimer();
@@ -1052,10 +1053,26 @@ function readFileAsBase64(file) {
 
 // Context menu helpers
 function hideContextMenu() {
+  if (windowMode === "menu") {
+    invoke("close_context_menu").catch(() => {});
+    return;
+  }
   $("#context-menu").classList.add("hidden");
 }
 
-function showContextMenu(x, y) {
+function showContextMenu(x, y, screenX = x, screenY = y) {
+  if (windowMode === "main") {
+    invoke("open_context_menu", { x: screenX, y: screenY }).catch(() => {
+      paintState();
+      const menu = $("#context-menu");
+      menu.classList.remove("hidden");
+      const maxX = Math.max(4, window.innerWidth - menu.offsetWidth - 6);
+      const maxY = Math.max(4, window.innerHeight - menu.offsetHeight - 6);
+      menu.style.left = `${Math.min(x, maxX)}px`;
+      menu.style.top = `${Math.min(y, maxY)}px`;
+    });
+    return;
+  }
   paintState();
   const menu = $("#context-menu");
   menu.classList.remove("hidden");
@@ -1153,7 +1170,7 @@ $("#stage").addEventListener("pointerdown", (event) => {
 
 $("#stage").addEventListener("contextmenu", (event) => {
   event.preventDefault();
-  showContextMenu(event.clientX, event.clientY);
+  showContextMenu(event.clientX, event.clientY, event.screenX, event.screenY);
 });
 
 $("#stage").addEventListener(
@@ -1247,22 +1264,38 @@ $("#context-menu").addEventListener("click", async (event) => {
       showMessage(String(error), "error");
     }
   } else if (action === "toggle-move") {
+    if (windowMode === "menu") {
+      emit("menu-action", { action });
+      return;
+    }
     if (state.settings.layoutLocked) return;
     state.moveMode = !state.moveMode;
     if (state.moveMode) state.resizeMode = false;
     paintState();
     if (state.moveMode) showToast("Drag anywhere to move · Esc when done");
   } else if (action === "toggle-resize") {
+    if (windowMode === "menu") {
+      emit("menu-action", { action });
+      return;
+    }
     if (state.settings.layoutLocked) return;
     state.resizeMode = !state.resizeMode;
     if (state.resizeMode) state.moveMode = false;
     paintState();
     if (state.resizeMode) showToast("Drag corners to resize or scroll to scale");
   } else if (action === "toggle-flip") {
+    if (windowMode === "menu") {
+      emit("menu-action", { action });
+      return;
+    }
     avatar2d?.setFlipX(!avatar2d.flipX);
     paintState();
     showToast(avatar2d?.flipX ? "Flipped horizontally" : "Normal orientation");
   } else if (action === "toggle-chibi") {
+    if (windowMode === "menu") {
+      emit("menu-action", { action });
+      return;
+    }
     if (avatar2d) avatar2d.toggleChibi();
     if (avatar3d) avatar3d.toggleChibi();
     paintState();
@@ -1281,6 +1314,10 @@ $("#context-menu").addEventListener("click", async (event) => {
       showToast(enabled ? "Click-through on (F9 to undo)" : "Click-through off");
     } catch (error) { showMessage(String(error), "error"); }
   } else if (action === "close-app") {
+    if (windowMode === "menu") {
+      emit("menu-action", { action });
+      return;
+    }
     windowApi.close();
   }
 });
@@ -2183,8 +2220,57 @@ listen("screen-capture-request", () =>
 );
 listen("click-through-changed", ({ payload }) => {
   state.settings.clickThrough = Boolean(payload);
+  clearTimeout(state.longHoverTimer);
+  state.longHoverTimer = null;
+  avatar2d?.setCursorDisabled(state.settings.clickThrough);
+  if (state.settings.clickThrough) {
+    $("#blush-layer")?.classList.remove("active");
+  }
+  resetIdleLineTimer();
   paintState();
 });
+listen("menu-action", ({ payload }) => {
+  if (windowMode !== "main" || !payload?.action) return;
+  const { action } = payload;
+  if (action === "toggle-move") {
+    if (state.settings?.layoutLocked) return;
+    state.moveMode = !state.moveMode;
+    if (state.moveMode) state.resizeMode = false;
+    paintState();
+    if (state.moveMode) showToast("Drag anywhere to move · Esc when done");
+  } else if (action === "toggle-resize") {
+    if (state.settings?.layoutLocked) return;
+    state.resizeMode = !state.resizeMode;
+    if (state.resizeMode) state.moveMode = false;
+    paintState();
+    if (state.resizeMode) showToast("Drag corners to resize or scroll to scale");
+  } else if (action === "toggle-flip") {
+    avatar2d?.setFlipX(!avatar2d.flipX);
+    paintState();
+    showToast(avatar2d?.flipX ? "Flipped horizontally" : "Normal orientation");
+  } else if (action === "toggle-chibi") {
+    if (avatar2d) avatar2d.toggleChibi();
+    if (avatar3d) avatar3d.toggleChibi();
+    paintState();
+  } else if (action === "close-app") {
+    windowApi.close();
+  }
+});
+if (windowMode === "menu") {
+  let openedAt = Date.now();
+  listen("menu-opened", async () => {
+    openedAt = Date.now();
+    state.settings = await invoke("get_settings").catch(() => state.settings);
+    paintState();
+  });
+  window.addEventListener("blur", () => {
+    if (Date.now() - openedAt < 250) return;
+    invoke("close_context_menu").catch(() => {});
+  });
+  window.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") invoke("close_context_menu").catch(() => {});
+  });
+}
 window.addEventListener("pointerdown", () => {
   state.lastInteractionAt = Date.now();
 }, true);
@@ -2197,9 +2283,15 @@ async function boot() {
     $("#chat-panel").classList.remove("hidden");
   } else if (windowMode === "settings") {
     $("#settings-overlay").classList.remove("hidden");
+  } else if (windowMode === "menu") {
+    $("#context-menu").classList.remove("hidden");
   }
   try {
     state.settings = await invoke("get_settings");
+    if (windowMode === "menu") {
+      paintState();
+      return;
+    }
     state.statuses = await invoke("get_llm_statuses").catch(() => []);
     $("#mode-select").value = state.settings.mode || "2d";
     $("#fps-select").value = String(state.settings.fpsCap || 30);

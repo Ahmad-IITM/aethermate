@@ -253,6 +253,7 @@ export class Avatar2D {
     this.fps = 30;
     this.maxFps = 30;
     this.ecoPaused = false;
+    this.cursorDisabled = false;
 
     // Cross-fade state (100 ms smooth expression swap)
     this.activeSprite = null;
@@ -327,6 +328,14 @@ export class Avatar2D {
     this.fps = this.ecoPaused ? 15 : Math.min(this.maxFps, qMax);
   }
 
+  setCursorDisabled(disabled) {
+    this.cursorDisabled = Boolean(disabled);
+    if (this.cursorDisabled) {
+      this.pointerX = 0;
+      this.pointerY = 0;
+    }
+  }
+
   applyEdgeGlowStyle() {
     if (!this.canvas) return;
     if (this.edgeGlowEnabled) {
@@ -398,7 +407,8 @@ export class Avatar2D {
     return this.images.has("blink") ? "blink" : "idle";
   }
 
-  updatePointer(clientX, clientY) {
+  updatePointer(clientX, clientY, allowHeadpat = true) {
+    if (this.cursorDisabled) return;
     const rect = this.canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
     const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
@@ -406,8 +416,8 @@ export class Avatar2D {
     this.pointerX = Math.max(-1, Math.min(1, nx));
     this.pointerY = Math.max(-1, Math.min(1, ny));
 
-    // Top-head hover = headpat zone
-    if (!this.ecoPaused && ny < -0.25 && ny > -0.92 && Math.abs(nx) < 0.52) {
+    // Top-head hover = headpat zone (disabled during click-through pass-through tracking)
+    if (allowHeadpat && !this.ecoPaused && ny < -0.25 && ny > -0.92 && Math.abs(nx) < 0.52) {
       const now = performance.now();
       if (now - this.lastHeadpatAt > 4500) {
         this.lastHeadpatAt = now;
@@ -569,10 +579,20 @@ export class Avatar2D {
     const desiredScale = this.scale * (this.chibiMode ? 0.62 : 1.0);
     this.currentScale = lerp(this.currentScale, desiredScale, 1 - Math.exp(-8 * delta));
 
-    // Smooth cursor parallax
+    // Smooth cursor parallax (or gentle autonomous idle sway when cursor is disabled / click-through)
     const pFactor = 1 - Math.exp(-6 * delta);
-    this.parallaxX = lerp(this.parallaxX, this.ecoPaused ? 0 : this.pointerX, pFactor);
-    this.parallaxY = lerp(this.parallaxY, this.ecoPaused ? 0 : this.pointerY, pFactor);
+    const targetPX = this.ecoPaused
+      ? 0
+      : this.cursorDisabled
+        ? Math.sin(time / 1650) * 0.28
+        : this.pointerX;
+    const targetPY = this.ecoPaused
+      ? 0
+      : this.cursorDisabled
+        ? Math.sin(time / 2300) * 0.14
+        : this.pointerY;
+    this.parallaxX = lerp(this.parallaxX, targetPX, pFactor);
+    this.parallaxY = lerp(this.parallaxY, targetPY, pFactor);
 
     // Squash-and-stretch bounce decay
     if (this.bounceAmp > 0.001) {

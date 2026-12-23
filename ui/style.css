@@ -869,6 +869,34 @@ body.mode-settings #settings-close {
   display: none;
 }
 
+/* Dedicated standalone right-click menu window (unaffected by avatar resize) */
+body.mode-menu {
+  background: transparent;
+  overflow: hidden;
+}
+body.mode-menu #stage,
+body.mode-menu #chat-panel,
+body.mode-menu #settings-overlay,
+body.mode-menu #toast,
+body.mode-menu #whisper-bubble,
+body.mode-menu #particles-layer,
+body.mode-menu #blush-layer,
+body.mode-menu #resize-overlay,
+body.mode-menu #move-overlay {
+  display: none !important;
+}
+body.mode-menu #context-menu {
+  display: flex !important;
+  flex-direction: column;
+  position: fixed;
+  inset: 4px;
+  width: auto;
+  min-width: 0;
+  max-height: none;
+  margin: 0;
+  overflow-y: auto;
+}
+
 .feedback {
   min-height: 13px;
   margin: 5px 0 0;

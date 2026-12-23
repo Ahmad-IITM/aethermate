@@ -2,6 +2,12 @@
 
 A lightweight Windows 11 desktop AI companion built with Tauri 2, Rust, and a vanilla JavaScript UI. Designed for low CPU/GPU overhead (great alongside fullscreen games like Valorant) with transparent desktop rendering, offline idle personality, multi-provider LLM fallback, and dual-engine neural TTS.
 
+## What's New in v0.3.0
+
+- **Separate Right-Click Menu Window:** Right-clicking the avatar now opens a dedicated fixed-size transparent menu popup (`224×416`) so resizing the avatar tiny never shrinks or clips the menu.
+- **Click-Through (`F9`) Keeps Alive Without Cursor Tracking:** When click-through is enabled, the cursor is treated as disabled (zero hover/headpat/tracking reactions), while breathing, gentle autonomous wobbling/swaying, blinking, expressions, emojis/particles, and offline idle voice lines continue normally.
+- **Seamless In-Place Upgrades:** Installing a newer `AetherMate_*_x64-setup.exe` over an older version upgrades in place and preserves all API keys, companion identities, settings (`config.json`), memory (`memory.json`), custom 2D/3D models, Kokoro weights (`%APPDATA%\com.aethermate.desktop\`), and Edge Blend settings (`localStorage`).
+
 ## What's New in v0.2.0
 
 - **Dual-Engine Female TTS + Gaming Mode Switching:** Automatically routes speech to local **Kokoro-82M ONNX** (`af_heart`, `af_bella`, `af_sarah`, `bf_emma`) during normal desktop use and switches to **Edge Neural TTS** (`en-US-AriaNeural`, `en-US-AvaMultilingualNeural`, `en-US-JennyNeural`) when Gaming Mode is enabled or a fullscreen game is detected (keeping Windows SAPI strictly as a last-resort fallback).

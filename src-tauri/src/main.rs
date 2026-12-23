@@ -899,6 +899,59 @@ async fn open_window(label: String, app: tauri::AppHandle) -> Result<(), String>
 }
 
 #[tauri::command]
+async fn open_context_menu(x: f64, y: f64, app: tauri::AppHandle) -> Result<(), String> {
+    const MENU_W: f64 = 224.0;
+    const MENU_H: f64 = 416.0;
+
+    // Clamp menu position inside the primary/current monitor bounds so it never clips off-screen
+    let (mut target_x, mut target_y) = (x, y);
+    if let Some(main_win) = app.get_webview_window("main") {
+        if let Ok(Some(monitor)) = main_win.current_monitor() {
+            let scale = monitor.scale_factor().max(0.5);
+            let mpos = monitor.position();
+            let msize = monitor.size();
+            let min_x = f64::from(mpos.x) / scale + 4.0;
+            let min_y = f64::from(mpos.y) / scale + 4.0;
+            let max_x = min_x + f64::from(msize.width) / scale - MENU_W - 8.0;
+            let max_y = min_y + f64::from(msize.height) / scale - MENU_H - 8.0;
+            target_x = target_x.clamp(min_x, max_x.max(min_x));
+            target_y = target_y.clamp(min_y, max_y.max(min_y));
+        }
+    }
+
+    if let Some(existing) = app.get_webview_window("menu") {
+        let _ = existing.set_ignore_cursor_events(false);
+        let _ = existing.set_size(tauri::LogicalSize::new(MENU_W, MENU_H));
+        let _ = existing.set_position(tauri::LogicalPosition::new(target_x, target_y));
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        let _ = app.emit("menu-opened", ());
+        return Ok(());
+    }
+
+    tauri::WebviewWindowBuilder::new(&app, "menu", tauri::WebviewUrl::App("index.html?window=menu".into()))
+        .title("AetherMate Menu")
+        .inner_size(MENU_W, MENU_H)
+        .position(target_x, target_y)
+        .resizable(false)
+        .always_on_top(true)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .skip_taskbar(true)
+        .build()
+        .map_err(|error| format!("Could not open context menu window: {error}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+fn close_context_menu(app: tauri::AppHandle) {
+    if let Some(menu) = app.get_webview_window("menu") {
+        let _ = menu.hide();
+    }
+}
+
+#[tauri::command]
 fn get_llm_statuses(state: State<'_, AppState>) -> Result<Vec<ProfileStatusSnapshot>, String> {
     let settings = state.settings.lock().map_err(|error| error.to_string())?;
     Ok(state.telemetry.snapshots(&settings.api_profiles))
@@ -983,9 +1036,12 @@ fn set_privacy(
 #[tauri::command]
 fn set_click_through(
     enabled: bool,
-    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
+    let main_win = app
+        .get_webview_window("main")
+        .ok_or_else(|| "Main companion window not found".to_string())?;
     let mut settings = state.settings.lock().map_err(|error| error.to_string())?;
     let previous = settings.click_through;
     settings.click_through = enabled;
@@ -993,11 +1049,12 @@ fn set_click_through(
         settings.click_through = previous;
         return Err(error);
     }
-    if let Err(error) = window.set_ignore_cursor_events(enabled) {
+    if let Err(error) = main_win.set_ignore_cursor_events(enabled) {
         settings.click_through = previous;
         persist_settings(&state, &settings)?;
         return Err(error.to_string());
     }
+    let _ = app.emit("click-through-changed", enabled);
     Ok(())
 }
 
@@ -1644,6 +1701,8 @@ fn main() {
             install_kokoro_models,
             stop_tts,
             open_window,
+            open_context_menu,
+            close_context_menu,
             list_models,
             set_privacy,
             set_click_through,
