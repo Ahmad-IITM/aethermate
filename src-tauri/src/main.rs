@@ -98,6 +98,10 @@ struct Settings {
     edge_voice: String,
     #[serde(default)]
     gaming_mode: bool,
+    #[serde(default)]
+    ollama_autostart: bool,
+    #[serde(default)]
+    ollama_path: String,
     #[serde(default = "default_tts_vibe")]
     tts_vibe: String,
     #[serde(default)]
@@ -389,6 +393,8 @@ impl Default for Settings {
             kokoro_voice: default_kokoro_voice(),
             edge_voice: default_tts_voice(),
             gaming_mode: false,
+            ollama_autostart: false,
+            ollama_path: String::new(),
             tts_vibe: default_tts_vibe(),
             tts_rate: 0,
             tts_pitch: 0,
@@ -517,6 +523,7 @@ fn save_settings(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     migrate_and_normalize_settings(&mut settings);
+    let stop_ollama_for_gaming = settings.gaming_mode;
     let mut current = state.settings.lock().map_err(|error| error.to_string())?;
     let restart_continuous_mic = settings.continuous_listening
         && settings.master_enabled
@@ -526,6 +533,9 @@ fn save_settings(
     persist_settings(&state, &settings)?;
     *current = settings.clone();
     drop(current);
+    if stop_ollama_for_gaming {
+        shutdown_ollama_if_managed();
+    }
     if restart_continuous_mic {
         let mut mic = state.mic.lock().map_err(|error| error.to_string())?;
         mic.discard()?;
@@ -758,6 +768,7 @@ fn set_gaming_mode(
         drop(settings);
         if enabled {
             tts::park_kokoro();
+            shutdown_ollama_if_managed();
         }
         let _ = app.emit("settings-updated", &snapshot);
     }
@@ -955,6 +966,249 @@ fn close_context_menu(app: tauri::AppHandle) {
 fn get_llm_statuses(state: State<'_, AppState>) -> Result<Vec<ProfileStatusSnapshot>, String> {
     let settings = state.settings.lock().map_err(|error| error.to_string())?;
     Ok(state.telemetry.snapshots(&settings.api_profiles))
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OllamaStatus {
+    installed: bool,
+    running: bool,
+    path: String,
+    models: Vec<String>,
+    managed: bool,
+}
+
+static OLLAMA_CHILD: std::sync::OnceLock<Mutex<Option<std::process::Child>>> =
+    std::sync::OnceLock::new();
+
+fn ollama_child_slot() -> &'static Mutex<Option<std::process::Child>> {
+    OLLAMA_CHILD.get_or_init(|| Mutex::new(None))
+}
+
+fn find_ollama_executable(custom_path: &str) -> Option<PathBuf> {
+    let custom = custom_path.trim();
+    if !custom.is_empty() {
+        let p = PathBuf::from(custom);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(if cfg!(windows) {
+                "ollama.exe"
+            } else {
+                "ollama"
+            });
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+            candidates.push(PathBuf::from(local_app_data).join("Programs\\Ollama\\ollama.exe"));
+        }
+        if let Some(profile) = std::env::var_os("USERPROFILE") {
+            candidates
+                .push(PathBuf::from(profile).join("AppData\\Local\\Programs\\Ollama\\ollama.exe"));
+        }
+        candidates.extend([
+            PathBuf::from(r"C:\Program Files\Ollama\ollama.exe"),
+            PathBuf::from(r"C:\Program Files (x86)\Ollama\ollama.exe"),
+            PathBuf::from(r"C:\Ollama\ollama.exe"),
+            PathBuf::from(r"C:\Programs\Ollama\ollama.exe"),
+            PathBuf::from(r"D:\Ollama\ollama.exe"),
+            PathBuf::from(r"D:\Program Files\Ollama\ollama.exe"),
+            PathBuf::from(r"D:\Program Files (x86)\Ollama\ollama.exe"),
+            PathBuf::from(r"D:\Programs\Ollama\ollama.exe"),
+        ]);
+        for candidate in candidates {
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+async fn query_ollama_models() -> Option<Vec<String>> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(1400))
+        .build()
+        .ok()?;
+    let resp = client
+        .get("http://127.0.0.1:11434/api/tags")
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let val: serde_json::Value = resp.json().await.ok()?;
+    let models = val
+        .get("models")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| {
+                    m.get("name")
+                        .and_then(|n| n.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    Some(models)
+}
+
+fn spawn_ollama_serve(custom_path: &str) -> Result<PathBuf, String> {
+    let exe = find_ollama_executable(custom_path).ok_or_else(|| {
+        "Ollama executable not found on PATH, C:, or D:. Set a custom path in Settings.".to_string()
+    })?;
+
+    let mut slot = ollama_child_slot()
+        .lock()
+        .map_err(|e| format!("Ollama lock failed: {e}"))?;
+    if let Some(child) = slot.as_mut() {
+        if matches!(child.try_wait(), Ok(None)) {
+            return Ok(exe);
+        }
+        *slot = None;
+    }
+
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.arg("serve")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // BELOW_NORMAL_PRIORITY_CLASS | CREATE_NO_WINDOW
+        cmd.creation_flags(0x0000_4000 | 0x0800_0000);
+    }
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to start {}: {e}", exe.display()))?;
+    *slot = Some(child);
+    Ok(exe)
+}
+
+fn shutdown_ollama_if_managed() {
+    if let Ok(mut slot) = ollama_child_slot().lock() {
+        if let Some(mut child) = slot.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn is_ollama_managed() -> bool {
+    ollama_child_slot()
+        .lock()
+        .ok()
+        .and_then(|mut slot| {
+            let alive = slot
+                .as_mut()
+                .is_some_and(|c| matches!(c.try_wait(), Ok(None)));
+            if !alive {
+                *slot = None;
+            }
+            Some(alive)
+        })
+        .unwrap_or(false)
+}
+
+#[tauri::command]
+async fn ollama_status(
+    custom_path: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<OllamaStatus, String> {
+    let saved_path = state
+        .settings
+        .lock()
+        .map(|s| s.ollama_path.clone())
+        .unwrap_or_default();
+    let lookup = custom_path
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(saved_path);
+    let exe = find_ollama_executable(&lookup);
+    let models_opt = query_ollama_models().await;
+    Ok(OllamaStatus {
+        installed: exe.is_some(),
+        running: models_opt.is_some(),
+        path: exe
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default(),
+        models: models_opt.unwrap_or_default(),
+        managed: is_ollama_managed(),
+    })
+}
+
+#[tauri::command]
+async fn start_ollama_server(
+    custom_path: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<OllamaStatus, String> {
+    if let Some(models) = query_ollama_models().await {
+        let saved_path = state
+            .settings
+            .lock()
+            .map(|s| s.ollama_path.clone())
+            .unwrap_or_default();
+        let lookup = custom_path
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(saved_path);
+        let exe = find_ollama_executable(&lookup);
+        return Ok(OllamaStatus {
+            installed: true,
+            running: true,
+            path: exe
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default(),
+            models,
+            managed: is_ollama_managed(),
+        });
+    }
+
+    let saved_path = state
+        .settings
+        .lock()
+        .map(|s| s.ollama_path.clone())
+        .unwrap_or_default();
+    let lookup = custom_path
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(saved_path);
+    let exe = spawn_ollama_serve(&lookup)?;
+
+    // Wait up to ~5s for Ollama's local HTTP API to come online
+    let mut models_opt = None;
+    for _ in 0..10 {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        if let Some(models) = query_ollama_models().await {
+            models_opt = Some(models);
+            break;
+        }
+    }
+
+    Ok(OllamaStatus {
+        installed: true,
+        running: models_opt.is_some(),
+        path: exe.to_string_lossy().to_string(),
+        models: models_opt.unwrap_or_default(),
+        managed: is_ollama_managed(),
+    })
+}
+
+#[tauri::command]
+fn stop_ollama_server() -> Result<(), String> {
+    shutdown_ollama_if_managed();
+    Ok(())
 }
 
 #[tauri::command]
@@ -1669,6 +1923,36 @@ fn main() {
             app.global_shortcut().register("F9")?;
             start_push_to_talk_listener(app.handle().clone())?;
             awareness::start_awareness_poller(app.handle().clone());
+
+            // Optionally auto-start local Ollama server in the background without blocking startup
+            let (auto_ollama, ollama_custom) = app
+                .try_state::<AppState>()
+                .and_then(|s| {
+                    s.settings.lock().ok().map(|st| {
+                        (
+                            st.ollama_autostart && !st.gaming_mode,
+                            st.ollama_path.clone(),
+                        )
+                    })
+                })
+                .unwrap_or((false, String::new()));
+            if auto_ollama {
+                thread::Builder::new()
+                    .name("aethermate-ollama-init".into())
+                    .spawn(move || {
+                        let already_up = std::net::TcpStream::connect_timeout(
+                            &std::net::SocketAddr::from(([127, 0, 0, 1], 11434)),
+                            Duration::from_millis(400),
+                        )
+                        .is_ok();
+                        if !already_up {
+                            if let Err(err) = spawn_ollama_serve(&ollama_custom) {
+                                eprintln!("[Ollama autostart] {err}");
+                            }
+                        }
+                    })
+                    .ok();
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -1699,6 +1983,9 @@ fn main() {
             set_gaming_mode,
             kokoro_status,
             install_kokoro_models,
+            ollama_status,
+            start_ollama_server,
+            stop_ollama_server,
             stop_tts,
             open_window,
             open_context_menu,
@@ -1722,6 +2009,7 @@ fn main() {
         .expect("error while running AetherMate")
         .run(|_app_handle, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                shutdown_ollama_if_managed();
                 tts::shutdown_worker();
             }
         });

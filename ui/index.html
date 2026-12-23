@@ -190,6 +190,19 @@
             <p id="profile-feedback" class="feedback"></p>
           </div>
           <p class="field-help">Stored locally in config.json. Auto mode retries transient errors and falls back cleanly on cooldown.</p>
+          <div class="subsection-heading">Local Ollama Server</div>
+          <label class="check-row" for="ollama-autostart-check">
+            <input id="ollama-autostart-check" type="checkbox" />
+            <span>Auto-start Ollama server on launch</span>
+          </label>
+          <input id="ollama-path-input" class="text-field" placeholder="Custom ollama.exe path (optional — auto-detects PATH, C:, D:)" autocomplete="off" />
+          <p class="field-help">Runs in the background. The app-managed server stops automatically when Gaming Mode turns on.</p>
+          <div class="button-row">
+            <button id="ollama-start-btn" type="button" class="secondary-button">Start Ollama</button>
+            <button id="ollama-stop-btn" type="button" class="ghost-button">Stop</button>
+            <button id="ollama-refresh-btn" type="button" class="ghost-button">Refresh</button>
+          </div>
+          <p id="ollama-status-text" class="feedback"></p>
         </div>
 
         <div class="section-block">

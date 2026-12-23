@@ -759,6 +759,10 @@ function paintState() {
   if ($("#tts-mode-select")) $("#tts-mode-select").value = s.ttsMode || "auto";
   if ($("#kokoro-voice-select")) $("#kokoro-voice-select").value = s.kokoroVoice || "af_heart";
   if ($("#gaming-mode-check")) $("#gaming-mode-check").checked = Boolean(s.gamingMode);
+  if ($("#ollama-autostart-check")) $("#ollama-autostart-check").checked = Boolean(s.ollamaAutostart);
+  if ($("#ollama-path-input") && document.activeElement !== $("#ollama-path-input")) {
+    $("#ollama-path-input").value = s.ollamaPath || "";
+  }
   const vibeVal = s.ttsVibe || "default";
   if ($("#tts-vibe-select")) $("#tts-vibe-select").value = vibeVal;
   if ($("#deep-sultry-check")) $("#deep-sultry-check").checked = vibeVal === "sultry";
@@ -1706,6 +1710,78 @@ window.addEventListener("storage", (event) => {
     applyEdgeBlend(loadEdgeBlend(), false);
   }
 });
+function renderOllamaStatus(st) {
+  if (!st) return;
+  const startBtn = $("#ollama-start-btn");
+  const stopBtn = $("#ollama-stop-btn");
+  if (st.running) {
+    if (startBtn) startBtn.textContent = "Running ✓";
+    if (startBtn) startBtn.disabled = true;
+    if (stopBtn) stopBtn.disabled = !st.managed;
+    const list = st.models?.length ? st.models.slice(0, 5).join(", ") : "no models pulled yet";
+    const owner = st.managed ? "app-managed" : "external";
+    setFeedback("#ollama-status-text", `Running (${owner}) · ${st.models?.length || 0} model(s): ${list}`);
+  } else if (st.installed) {
+    if (startBtn) {
+      startBtn.textContent = "Start Ollama";
+      startBtn.disabled = false;
+    }
+    if (stopBtn) stopBtn.disabled = true;
+    setFeedback("#ollama-status-text", `Stopped · Found at ${st.path}`);
+  } else {
+    if (startBtn) {
+      startBtn.textContent = "Start Ollama";
+      startBtn.disabled = false;
+    }
+    if (stopBtn) stopBtn.disabled = true;
+    setFeedback("#ollama-status-text", "Not found on PATH, C:, or D:. Set a custom path above.", "error");
+  }
+}
+
+async function refreshOllamaStatus() {
+  if (windowMode !== "settings") return;
+  try {
+    const customPath = $("#ollama-path-input")?.value.trim() || "";
+    const st = await invoke("ollama_status", { customPath: customPath || null });
+    renderOllamaStatus(st);
+  } catch (err) {
+    setFeedback("#ollama-status-text", String(err), "error");
+  }
+}
+
+$("#ollama-start-btn")?.addEventListener("click", async () => {
+  const btn = $("#ollama-start-btn");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Starting…";
+  }
+  setFeedback("#ollama-status-text", "Launching hidden ollama serve…");
+  try {
+    const customPath = $("#ollama-path-input")?.value.trim() || "";
+    const st = await invoke("start_ollama_server", { customPath: customPath || null });
+    renderOllamaStatus(st);
+  } catch (err) {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "Start Ollama";
+    }
+    setFeedback("#ollama-status-text", String(err), "error");
+  }
+});
+
+$("#ollama-stop-btn")?.addEventListener("click", async () => {
+  try {
+    await invoke("stop_ollama_server");
+    await refreshOllamaStatus();
+  } catch (err) {
+    setFeedback("#ollama-status-text", String(err), "error");
+  }
+});
+
+$("#ollama-refresh-btn")?.addEventListener("click", () => {
+  refreshOllamaStatus();
+});
+
 $("#interval-select").addEventListener("input", (event) => {
   $("#interval-value").textContent = `${event.target.value} sec`;
   state.settings.screenshotInterval = Number(event.target.value);
@@ -1894,6 +1970,8 @@ $("#settings-save").addEventListener("click", () => {
     mode: $("#mode-select").value,
     fpsCap: Number($("#fps-select").value),
     avatarQuality: $("#quality-select")?.value || state.settings.avatarQuality || "med",
+    ollamaAutostart: $("#ollama-autostart-check") ? $("#ollama-autostart-check").checked : Boolean(state.settings.ollamaAutostart),
+    ollamaPath: $("#ollama-path-input") ? $("#ollama-path-input").value.trim() : (state.settings.ollamaPath || ""),
     smartEcoMode: $("#smart-eco-check") ? $("#smart-eco-check").checked : (state.settings.smartEcoMode !== false),
     activeAppReactions: $("#app-reactions-check") ? $("#app-reactions-check").checked : (state.settings.activeAppReactions !== false),
     darkGlowMode: $("#dark-glow-check") ? $("#dark-glow-check").checked : Boolean(state.settings.darkGlowMode),
@@ -2319,7 +2397,7 @@ async function boot() {
     } else if (windowMode === "chat") {
       $("#message-input")?.focus();
     } else if (windowMode === "settings") {
-      await Promise.all([loadTtsOptions(), loadMicOptions(), loadMemoryFacts(), refreshKokoroStatus()]);
+      await Promise.all([loadTtsOptions(), loadMicOptions(), loadMemoryFacts(), refreshKokoroStatus(), refreshOllamaStatus()]);
     }
   } catch (error) {
     showMessage(String(error), "error");
