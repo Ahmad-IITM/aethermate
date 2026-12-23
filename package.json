@@ -1,0 +1,19 @@
+{
+  "name": "aethermate-ui",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "vite build"
+  },
+  "dependencies": {
+    "@pixiv/three-vrm": "^3.4.2",
+    "@tauri-apps/api": "^2.5.0",
+    "three": "^0.176.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.1",
+    "vite": "^6.3.5"
+  }
+}

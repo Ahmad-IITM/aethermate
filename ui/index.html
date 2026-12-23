@@ -1,0 +1,478 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AetherMate</title>
+  </head>
+  <body>
+    <main id="stage" class="stage" aria-label="AetherMate companion">
+      <div id="avatar-2d" class="avatar-layer active">
+        <canvas id="avatar-canvas"></canvas>
+      </div>
+      <div id="avatar-3d" class="avatar-layer">
+        <canvas id="vrm-canvas"></canvas>
+      </div>
+      <div id="blush-layer" class="blush-layer" aria-hidden="true"></div>
+      <div id="particles-layer" class="particles-layer" aria-hidden="true"></div>
+
+      <!-- Subtle speech bubble / toast (auto-hides) -->
+      <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+      <div id="whisper-bubble" class="whisper-bubble hidden" aria-live="polite"></div>
+
+      <!-- Resize handles (only visible when Resize mode is enabled and layout is unlocked) -->
+      <div id="resize-overlay" class="resize-overlay hidden" aria-hidden="true">
+        <button class="resize-handle nw" data-resize="NorthWest" title="Resize"></button>
+        <button class="resize-handle ne" data-resize="NorthEast" title="Resize"></button>
+        <button class="resize-handle sw" data-resize="SouthWest" title="Resize"></button>
+        <button class="resize-handle se" data-resize="SouthEast" title="Resize"></button>
+        <button id="resize-done" class="resize-done">Done resizing</button>
+      </div>
+      <!-- Move mode overlay -->
+      <div id="move-overlay" class="move-overlay hidden" aria-hidden="true">
+        <button id="move-done" class="resize-done">Done moving</button>
+      </div>
+    </main>
+
+    <!-- Right-click context menu -->
+    <div id="context-menu" class="context-menu hidden" role="menu">
+      <button type="button" role="menuitem" data-action="toggle-chat">
+        <span class="menu-label">Text box</span>
+        <span id="menu-chat-state" class="menu-badge">Open</span>
+      </button>
+      <button type="button" role="menuitem" data-action="open-settings">
+        <span class="menu-label">Settings</span>
+      </button>
+      <div class="menu-sep"></div>
+      <button type="button" role="menuitem" data-action="toggle-master">
+        <span class="menu-label">Companion</span>
+        <span id="menu-master-state" class="menu-badge">Off</span>
+      </button>
+      <button type="button" role="menuitem" data-action="toggle-listening">
+        <span class="menu-label">Continuous Listening</span>
+        <span id="menu-listening-state" class="menu-badge">Off</span>
+      </button>
+      <button type="button" role="menuitem" data-action="toggle-compact">
+        <span class="menu-label">Compact gaming mode</span>
+        <span id="menu-compact-state" class="menu-badge">Off</span>
+      </button>
+      <button type="button" role="menuitem" data-action="toggle-move" id="menu-move-btn">
+        <span class="menu-label">Move</span>
+        <span id="menu-move-state" class="menu-badge">Off</span>
+      </button>
+      <button type="button" role="menuitem" data-action="toggle-resize" id="menu-resize-btn">
+        <span class="menu-label">Resize</span>
+        <span id="menu-resize-state" class="menu-badge">Off</span>
+      </button>
+      <button type="button" role="menuitem" data-action="toggle-flip">
+        <span class="menu-label">Flip horizontal</span>
+        <span id="menu-flip-state" class="menu-badge">Off</span>
+      </button>
+      <button type="button" role="menuitem" data-action="toggle-chibi">
+        <span class="menu-label">Chibi mode</span>
+        <span id="menu-chibi-state" class="menu-badge">Off</span>
+      </button>
+      <button type="button" role="menuitem" data-action="toggle-lock">
+        <span class="menu-label">Lock layout</span>
+        <span id="menu-lock-state" class="menu-badge">Off</span>
+      </button>
+      <button type="button" role="menuitem" data-action="toggle-click-through">
+        <span class="menu-label">Click-through</span>
+        <span id="menu-ct-state" class="menu-badge">Off</span>
+      </button>
+      <div class="menu-sep"></div>
+      <button type="button" role="menuitem" data-action="close-app" class="menu-danger">
+        <span class="menu-label">Close</span>
+      </button>
+    </div>
+
+    <!-- Floating compact Text Box (hidden by default) -->
+    <section id="chat-panel" class="chat-panel hidden" aria-label="Chat with AetherMate">
+      <header class="panel-bar">
+        <span class="panel-title">
+          <span id="status-dot" class="status-dot"></span>
+          <span id="status-text">Companion off</span>
+          <span id="provider-badge" class="provider-badge hidden"></span>
+        </span>
+        <div class="panel-bar-actions">
+          <select id="dock-identity-select" class="mini-select" aria-label="Active companion identity" title="Switch companion identity"></select>
+          <button id="chat-close" type="button" class="icon-button" aria-label="Hide text box">×</button>
+        </div>
+      </header>
+      <div id="messages" class="messages" aria-live="polite">
+        <div class="welcome-message">
+          <p>Turn on Companion in Settings or right-click menu to start chatting.</p>
+        </div>
+      </div>
+      <form id="message-form" class="message-form">
+        <input id="message-input" autocomplete="off" placeholder="Say something…" aria-label="Message AetherMate" />
+        <button id="send-button" type="submit" class="send-button" aria-label="Send message">↑</button>
+      </form>
+      <button id="talk-button" type="button" class="talk-button" aria-pressed="false"><span>●</span> Hold to talk</button>
+    </section>
+
+    <!-- Settings Overlay (hidden by default) -->
+    <div id="settings-overlay" class="overlay hidden">
+      <section class="settings-panel" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+        <header class="settings-header">
+          <div>
+            <p class="eyebrow">AETHERMATE</p>
+            <h1 id="settings-title">Settings</h1>
+          </div>
+          <button id="settings-close" type="button" class="icon-button" aria-label="Close settings">×</button>
+        </header>
+
+        <div class="section-block">
+          <div class="section-heading">Companion & Privacy</div>
+          <button id="master-toggle" type="button" class="power-button" aria-pressed="false">
+            <span id="power-label">Turn on companion</span>
+          </button>
+          <div class="privacy-row">
+            <button type="button" class="privacy-toggle" data-privacy="mic" aria-pressed="false">Mic <i></i></button>
+            <button type="button" class="privacy-toggle" data-privacy="camera" aria-pressed="false">Camera <i></i></button>
+            <button type="button" class="privacy-toggle" data-privacy="screen" aria-pressed="false">Observer <i></i></button>
+          </div>
+        </div>
+
+        <div class="section-block">
+          <div class="section-heading">API Keys & Providers</div>
+          <label class="field-label" for="routing-mode-select">Routing mode</label>
+          <select id="routing-mode-select" class="select-field"></select>
+
+          <div id="profiles-list" class="profiles-list"></div>
+
+          <div class="subform">
+            <div class="subform-title" id="profile-form-title">Add API profile</div>
+            <div class="settings-grid">
+              <label class="field-label" for="prof-label">Label
+                <input id="prof-label" class="text-field" placeholder="e.g. Groq Fast" autocomplete="off" />
+              </label>
+              <label class="field-label" for="prof-provider">Provider
+                <select id="prof-provider" class="select-field">
+                  <option value="gemini">Gemini</option>
+                  <option value="groq">Groq</option>
+                  <option value="openrouter">OpenRouter</option>
+                  <option value="openai_compatible">OpenAI-compatible</option>
+                </select>
+              </label>
+            </div>
+            <label class="field-label" for="prof-key">API key</label>
+            <div class="key-field">
+              <input id="prof-key" type="password" placeholder="Paste API key" autocomplete="off" />
+              <button id="prof-key-toggle" type="button" class="text-button">Show</button>
+            </div>
+            <label class="field-label" for="prof-base-url">Base URL (optional)
+              <input id="prof-base-url" class="text-field" placeholder="Auto-filled per provider" autocomplete="off" />
+            </label>
+            <div class="settings-grid">
+              <label class="field-label" for="prof-model">Model
+                <input id="prof-model" class="text-field" placeholder="gemini-4-hydrogen" list="provider-model-options" autocomplete="off" />
+                <datalist id="provider-model-options"></datalist>
+              </label>
+              <label class="field-label" for="prof-thinking">Thinking level
+                <input id="prof-thinking" class="text-field" placeholder="low" autocomplete="off" />
+              </label>
+            </div>
+            <div class="settings-grid">
+              <label class="field-label" for="prof-priority">Priority (lower first)
+                <input id="prof-priority" class="text-field" type="number" min="1" max="999" value="1" />
+              </label>
+              <div class="check-stack">
+                <label><input id="prof-vision" type="checkbox" checked /> Supports vision</label>
+                <label><input id="prof-enabled" type="checkbox" checked /> Enabled</label>
+              </div>
+            </div>
+            <div class="button-row">
+              <button id="prof-save-btn" type="button" class="secondary-button">Add profile</button>
+              <button id="fetch-models-btn" type="button" class="ghost-button">Fetch models</button>
+              <button id="prof-cancel-btn" type="button" class="ghost-button hidden">Cancel</button>
+            </div>
+            <p id="profile-feedback" class="feedback"></p>
+          </div>
+          <p class="field-help">Stored locally in config.json. Auto mode retries transient errors and falls back cleanly on cooldown.</p>
+        </div>
+
+        <div class="section-block">
+          <div class="section-heading">Companion Identity</div>
+          <div class="identity-bar">
+            <select id="identity-select" class="select-field"></select>
+            <button id="identity-new-btn" type="button" class="ghost-button">New</button>
+          </div>
+          <div class="settings-grid">
+            <label class="field-label" for="id-name">Name
+              <input id="id-name" class="text-field" placeholder="e.g. Toga" autocomplete="off" />
+            </label>
+            <label class="field-label" for="id-emotion">Default emotion
+              <select id="id-emotion" class="select-field">
+                <option value="neutral">neutral</option>
+                <option value="happy">happy</option>
+                <option value="excited">excited</option>
+                <option value="blush">blush</option>
+                <option value="sad">sad</option>
+                <option value="angry">angry</option>
+                <option value="surprised">surprised</option>
+                <option value="encouraging">encouraging</option>
+                <option value="thinking">thinking</option>
+              </select>
+            </label>
+          </div>
+          <label class="field-label" for="id-role">Role / archetype
+            <input id="id-role" class="text-field" placeholder="Cheerful friend, hype Valorant duo…" autocomplete="off" />
+          </label>
+          <label class="field-label" for="id-style">Speaking style
+            <input id="id-style" class="text-field" placeholder="casual, energetic, supportive…" autocomplete="off" />
+          </label>
+          <label class="field-label" for="id-prompt">System prompt / personality
+            <textarea id="id-prompt" class="textarea-field" rows="3" placeholder="Personality traits, tone, response length rules…"></textarea>
+          </label>
+          <div class="settings-grid">
+            <label class="field-label" for="id-linked-model">Linked avatar
+              <select id="id-linked-model" class="select-field"></select>
+            </label>
+            <label class="field-label" for="id-preferred-profile">Preferred API key
+              <select id="id-preferred-profile" class="select-field"></select>
+            </label>
+          </div>
+          <div class="button-row">
+            <button id="identity-save-btn" type="button" class="secondary-button">Save identity</button>
+            <button id="identity-delete-btn" type="button" class="ghost-button danger">Delete</button>
+          </div>
+          <p id="identity-feedback" class="feedback"></p>
+        </div>
+
+        <div class="section-block">
+          <div class="section-heading">Local memory</div>
+          <p class="field-help">Pinned facts and the latest 8 turns stay in memory.json on this PC.</p>
+          <input id="memory-fact-input" class="text-field" placeholder="Add a useful fact for this companion" maxlength="1000" />
+          <div class="button-row">
+            <button id="memory-add-btn" type="button" class="secondary-button">Pin fact</button>
+            <button id="memory-clear-btn" type="button" class="ghost-button">Clear this identity</button>
+          </div>
+          <div id="memory-facts" class="memory-facts"></div>
+          <p id="memory-feedback" class="feedback" role="status"></p>
+        </div>
+
+        <div class="section-block">
+          <div class="section-heading">Avatar</div>
+          <select id="model-select" class="select-field"></select>
+          <div class="settings-grid">
+            <label class="field-label" for="mode-select">Display mode
+              <select id="mode-select" class="select-field">
+                <option value="2d">2D Desktop</option>
+                <option value="3d">3D Desktop</option>
+              </select>
+            </label>
+            <label class="field-label" for="fps-select">3D FPS limit
+              <select id="fps-select" class="select-field">
+                <option value="60">60 FPS</option>
+                <option value="30">30 FPS</option>
+                <option value="15">15 FPS Eco</option>
+              </select>
+            </label>
+          </div>
+          <label class="field-label" for="quality-select">Avatar quality
+            <select id="quality-select" class="select-field">
+              <option value="high">High (crisp)</option>
+              <option value="med">Medium (balanced)</option>
+              <option value="low">Low (lightweight)</option>
+              <option value="lowest">Lowest (max FPS)</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="section-block">
+          <div class="section-heading">Upload 2D Model (5 PNGs)</div>
+          <input id="upload-2d-name" class="text-field" placeholder="Model name (e.g. Nova)" autocomplete="off" />
+          <div class="upload-grid">
+            <label class="upload-slot">Idle *<input id="file-idle" type="file" accept="image/png" /></label>
+            <label class="upload-slot">Blink *<input id="file-blink" type="file" accept="image/png" /></label>
+            <label class="upload-slot">Talking *<input id="file-talk" type="file" accept="image/png" /></label>
+            <label class="upload-slot">Blink + Talking *<input id="file-blink-talk" type="file" accept="image/png" /></label>
+            <label class="upload-slot optional">Angry (optional)<input id="file-angry" type="file" accept="image/png" /></label>
+          </div>
+          <button id="upload-2d-btn" type="button" class="secondary-button">Upload 2D model</button>
+          <p id="upload-2d-feedback" class="feedback"></p>
+        </div>
+
+        <div class="section-block">
+          <div class="section-heading">Upload 3D Model (.vrm)</div>
+          <input id="upload-3d-name" class="text-field" placeholder="Model name (optional)" autocomplete="off" />
+          <label class="upload-slot full">Select .vrm file<input id="file-vrm" type="file" accept=".vrm" /></label>
+          <button id="upload-3d-btn" type="button" class="secondary-button">Upload VRM model</button>
+          <p id="upload-3d-feedback" class="feedback"></p>
+        </div>
+
+        <div class="section-block">
+          <div class="section-heading">Voice & Audio Output (TTS)</div>
+          <label class="field-label" for="tts-engine-select">Speech engine
+            <select id="tts-engine-select" class="select-field">
+              <option value="edge">Edge Neural (online)</option>
+              <option value="sapi">Windows SAPI (offline fallback)</option>
+              <option value="piper">Custom Piper (offline)</option>
+            </select>
+          </label>
+          <label class="field-label" for="piper-executable">Piper executable path
+            <input id="piper-executable" class="text-field" placeholder="Optional: path to piper.exe" autocomplete="off" />
+          </label>
+          <label class="field-label" for="piper-model">Piper ONNX voice model path
+            <input id="piper-model" class="text-field" placeholder="Optional: path to voice.onnx" autocomplete="off" />
+          </label>
+          <div class="check-row">
+            <label><input id="continuous-listening-check" type="checkbox" /> Continuous Listening (hands-free)</label>
+          </div>
+          <p class="field-help">Off by default. Requires Companion and Mic to be on.</p>
+          <label class="field-label" for="mic-sensitivity-slider">Mic sensitivity <span id="mic-sensitivity-value">6</span>
+            <input id="mic-sensitivity-slider" class="range-field" type="range" min="1" max="10" value="6" />
+          </label>
+          <label class="field-label" for="silence-timeout-slider">End-of-speech timeout <span id="silence-timeout-value">900 ms</span>
+            <input id="silence-timeout-slider" class="range-field" type="range" min="400" max="2000" step="100" value="900" />
+          </label>
+          <label class="field-label" for="ptt-key-select">Push-to-talk key
+            <select id="ptt-key-select" class="select-field">
+              <option value="ControlRight">Right Ctrl (default)</option>
+              <option value="AltRight">Right Alt</option>
+              <option value="CapsLock">Caps Lock</option>
+              <option value="KeyV">V</option>
+              <option value="F12">F12</option>
+            </select>
+          </label>
+          <label class="field-label" for="mic-device-select">Microphone input
+            <select id="mic-device-select" class="select-field">
+              <option value="default">System Default</option>
+            </select>
+          </label>
+          <p id="mic-feedback" class="feedback" role="status"></p>
+          <div class="check-row">
+            <label><input id="tts-enabled-check" type="checkbox" checked /> Speak replies aloud</label>
+            <label><input id="hover-voice-check" type="checkbox" checked /> Speak Idle / Hover Lines</label>
+          </div>
+          <label class="field-label" for="idle-volume-slider">Idle voice volume <span id="idle-volume-value">65%</span>
+            <input id="idle-volume-slider" class="range-field" type="range" min="0" max="100" value="65" />
+          </label>
+          <div class="check-row">
+            <label><input id="sfx-enabled-check" type="checkbox" checked /> Character SFX (boop, giggle, exhale, sad, sparkle)</label>
+          </div>
+          <label class="field-label" for="sfx-volume-slider">SFX volume <span id="sfx-volume-value">55%</span>
+            <input id="sfx-volume-slider" class="range-field" type="range" min="0" max="100" value="55" />
+          </label>
+          <label class="field-label" for="tts-vibe-select">Voice vibe / preset
+            <select id="tts-vibe-select" class="select-field">
+              <option value="default">Default (natural)</option>
+              <option value="cute">Cute / Energetic</option>
+              <option value="calm">Calm / Soft</option>
+              <option value="flirty">Flirty / Sultry (warm EQ)</option>
+              <option value="sultry">Deep Sultry / Close-Mic</option>
+            </select>
+          </label>
+          <div class="check-row">
+            <label><input id="deep-sultry-check" type="checkbox" /> Deep Sultry Close-Mic boost (slower, deeper, +3.5 dB warmth)</label>
+          </div>
+          <label class="field-label" for="tts-voice-select">Voice (defaults to Female)
+            <select id="tts-voice-select" class="select-field">
+              <option value="en-US-AriaNeural">Aria Neural (English US)</option>
+              <option value="en-US-JennyNeural">Jenny Neural (English US)</option>
+              <option value="en-US-AvaMultilingualNeural">Ava Multilingual (English US)</option>
+              <option value="en-GB-LibbyNeural">Libby Neural (English UK)</option>
+              <option value="en-GB-SoniaNeural">Sonia Neural (English UK)</option>
+              <option value="ja-JP-NanamiNeural">Nanami Neural (Japanese)</option>
+              <option value="female">Female (SAPI Auto)</option>
+              <option value="male">Male (SAPI Auto)</option>
+            </select>
+          </label>
+          <label class="field-label" for="tts-rate-slider">Speaking speed <span id="tts-rate-value">0%</span>
+            <input id="tts-rate-slider" class="range-field" type="range" min="-20" max="20" value="0" />
+          </label>
+          <label class="field-label" for="tts-pitch-slider">Pitch offset <span id="tts-pitch-value">0</span>
+            <input id="tts-pitch-slider" class="range-field" type="range" min="-20" max="20" value="0" />
+          </label>
+          <label class="field-label" for="lip-sensitivity-slider">Lip-sync sensitivity <span id="lip-sensitivity-value">100%</span>
+            <input id="lip-sensitivity-slider" class="range-field" type="range" min="50" max="200" value="100" />
+          </label>
+          <label class="field-label" for="mouth-delay-slider">Mouth delay <span id="mouth-delay-value">0 ms</span>
+            <input id="mouth-delay-slider" class="range-field" type="range" min="-100" max="100" step="10" value="0" />
+          </label>
+          <label class="field-label" for="tts-output-select">Audio output device
+            <select id="tts-output-select" class="select-field">
+              <option value="default">System Default</option>
+            </select>
+          </label>
+          <div class="button-row">
+            <button id="tts-test-btn" type="button" class="secondary-button">Test Voice</button>
+            <button id="tts-refresh-btn" type="button" class="ghost-button">Refresh</button>
+          </div>
+          <p id="tts-feedback" class="feedback"></p>
+        </div>
+
+        <div class="section-block">
+          <div class="section-heading">Offline Idle & Hover Lines (128 local lines)</div>
+          <div class="check-row">
+            <label><input id="idle-lines-check" type="checkbox" checked /> Offline Idle Lines (zero API calls)</label>
+          </div>
+          <label class="field-label" for="idle-interval-slider">Idle interval <span id="idle-interval-value">30 sec</span>
+            <input id="idle-interval-slider" class="range-field" type="range" min="10" max="120" step="5" value="30" />
+          </label>
+          <div class="field-label">Categories</div>
+          <div class="category-grid">
+            <label><input type="checkbox" class="idle-cat-check" value="studying" checked /> Studying</label>
+            <label><input type="checkbox" class="idle-cat-check" value="gaming" checked /> Gaming / Valorant</label>
+            <label><input type="checkbox" class="idle-cat-check" value="encouragement" checked /> Encouragement</label>
+            <label><input type="checkbox" class="idle-cat-check" value="flirty" checked /> Flirty / Playful</label>
+          </div>
+          <p class="field-help">Shuffles through every selected line before repeating. Skips while typing, speaking, or when Companion is off.</p>
+        </div>
+
+        <div class="section-block">
+          <div class="section-heading">Offline Features & Game Mode</div>
+          <div class="check-row">
+            <label><input id="smart-eco-check" type="checkbox" checked /> Smart Eco Mode (15 FPS in fullscreen games)</label>
+            <label><input id="app-reactions-check" type="checkbox" checked /> Active-app reactions (VS Code, Spotify, Valorant)</label>
+            <label><input id="dark-glow-check" type="checkbox" /> Dark / Emissive glow mode (3D VRM)</label>
+            <label><input id="music-reactive-check" type="checkbox" /> Music-reactive groove (offline)</label>
+            <label><input id="taskbar-sit-check" type="checkbox" /> Taskbar sitting mode (when dragged low)</label>
+            <label><input id="pomodoro-check" type="checkbox" /> Pomodoro / Hydration & stretch reminder</label>
+          </div>
+          <label class="field-label" for="pomodoro-slider">Reminder interval <span id="pomodoro-value">45 min</span>
+            <input id="pomodoro-slider" class="range-field" type="range" min="10" max="90" step="5" value="45" />
+          </label>
+        </div>
+
+        <div class="section-block">
+          <div class="section-heading">Layout & Observer</div>
+          <div class="check-row">
+            <label><input id="proactive-ping-check" type="checkbox" /> Proactive between-rounds check-in</label>
+          </div>
+          <label class="field-label" for="proactive-interval-slider">Idle interval <span id="proactive-interval-value">4 min</span>
+            <input id="proactive-interval-slider" class="range-field" type="range" min="1" max="20" value="4" />
+          </label>
+          <label class="field-label" for="chat-opacity-slider">Chat opacity <span id="chat-opacity-value">90%</span>
+            <input id="chat-opacity-slider" class="range-field" type="range" min="20" max="100" value="90" />
+          </label>
+          <label class="field-label" for="avatar-opacity-slider">Avatar opacity <span id="avatar-opacity-value">100%</span>
+            <input id="avatar-opacity-slider" class="range-field" type="range" min="30" max="100" value="100" />
+          </label>
+          <label class="field-label" for="glass-opacity-slider">Settings / dock glass <span id="glass-opacity-value">90%</span>
+            <input id="glass-opacity-slider" class="range-field" type="range" min="20" max="100" value="90" />
+          </label>
+          <label class="field-label" for="glass-blur-slider">Glass blur <span id="glass-blur-value">12px</span>
+            <input id="glass-blur-slider" class="range-field" type="range" min="0" max="24" value="12" />
+          </label>
+          <label class="field-label" for="scale-slider">Avatar size <span id="scale-value">100%</span>
+            <input id="scale-slider" class="range-field" type="range" min="50" max="180" value="100" />
+          </label>
+          <div class="check-row">
+            <label><input id="lock-layout-check" type="checkbox" /> Lock layout (disable drag & resize)</label>
+            <label><input id="click-through-check" type="checkbox" /> Click-through (F9 to toggle)</label>
+          </div>
+          <label class="field-label" for="interval-select">Observer interval <span id="interval-value">15 sec</span>
+            <input id="interval-select" class="range-field" type="range" min="10" max="20" value="15" />
+          </label>
+        </div>
+
+        <button id="settings-save" type="button" class="save-button">Save settings</button>
+        <p id="settings-feedback" class="feedback" role="status"></p>
+      </section>
+    </div>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,15 @@
+node_modules/
+ui-dist/
+src-tauri/target/
+src-tauri/gen/
+models/
+python-runtime/
+cache/
+config.json
+memory.json
+.env
+*.env
+*.log
+*.bak
+.DS_Store
+Thumbs.db
