@@ -157,12 +157,23 @@ pub fn build_system_prompt(identity: Option<&CompanionIdentity>) -> String {
     }
 }
 
+fn default_gesture() -> String {
+    "idle".to_string()
+}
+
+fn default_intensity() -> f32 {
+    0.4
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct CompanionResponse {
+    #[serde(default)]
     pub reply: String,
+    #[serde(default = "default_emotion")]
     pub emotion: String,
+    #[serde(default = "default_gesture")]
     pub gesture: String,
+    #[serde(default = "default_intensity")]
     pub intensity: f32,
 }
 
@@ -536,21 +547,55 @@ fn extract_json_object(raw: &str) -> &str {
     trimmed
 }
 
-pub fn parse_reply(text: &str) -> Result<CompanionResponse, String> {
-    let json_text = extract_json_object(text);
-    let mut response: CompanionResponse = serde_json::from_str(json_text)
-        .map_err(|error| format!("Invalid companion JSON: {error}"))?;
+fn strip_think_blocks(text: &str) -> String {
+    let mut current = text.to_string();
+    while let Some(start) = current.find("<think>") {
+        if let Some(rel_end) = current[start..].find("</think>") {
+            let end = start + rel_end + "</think>".len();
+            current.replace_range(start..end, "");
+        } else {
+            current.truncate(start);
+            break;
+        }
+    }
+    current.trim().to_string()
+}
 
-    if !EMOTIONS.contains(&response.emotion.as_str())
-        || !GESTURES.contains(&response.gesture.as_str())
-    {
-        return Err("Response used an unsupported emotion or gesture".into());
+fn is_local_endpoint(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.contains("://127.0.0.1") || lower.contains("://localhost")
+}
+
+pub fn parse_reply(text: &str) -> Result<CompanionResponse, String> {
+    let stripped = strip_think_blocks(text);
+    let json_text = extract_json_object(&stripped);
+
+    match serde_json::from_str::<CompanionResponse>(json_text) {
+        Ok(mut response) => {
+            if !EMOTIONS.contains(&response.emotion.as_str())
+                || !GESTURES.contains(&response.gesture.as_str())
+            {
+                return Err("Response used an unsupported emotion or gesture".into());
+            }
+            response.intensity = response.intensity.clamp(0.0, 1.0);
+            if response.reply.trim().is_empty() {
+                return Err("Provider returned an empty reply".into());
+            }
+            Ok(response)
+        }
+        Err(_) => {
+            let fallback = stripped.trim();
+            if fallback.is_empty() {
+                return Err("Provider returned an empty reply".into());
+            }
+            Ok(CompanionResponse {
+                reply: fallback.to_string(),
+                emotion: default_emotion(),
+                gesture: default_gesture(),
+                intensity: default_intensity(),
+            })
+        }
     }
-    response.intensity = response.intensity.clamp(0.0, 1.0);
-    if response.reply.trim().is_empty() {
-        return Err("Provider returned an empty reply".into());
-    }
-    Ok(response)
 }
 
 #[derive(Debug, Deserialize)]
@@ -718,7 +763,8 @@ async fn call_openai_compatible(
             json!(prompt_text)
         };
 
-    let body = json!({
+    let local = is_local_endpoint(&url);
+    let mut body = json!({
         "model": profile.model.trim(),
         "messages": [
             {"role": "system", "content": system_prompt},
@@ -727,8 +773,22 @@ async fn call_openai_compatible(
         "response_format": {"type": "json_object"},
         "temperature": 0.7
     });
+    if local {
+        let thinking = profile
+            .thinking_level
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if thinking.is_empty() || thinking == "none" {
+            body["think"] = json!(false);
+        }
+    }
 
     let mut request = client.post(&url).json(&body);
+    if local {
+        request = request.timeout(Duration::from_secs(120));
+    }
     if !profile.api_key.trim().is_empty() {
         request = request.bearer_auth(profile.api_key.trim());
     }
@@ -1253,6 +1313,29 @@ mod tests {
             parse_reply(r#"{"reply":"Hi","emotion":"furious","gesture":"idle","intensity":0.2}"#)
                 .expect_err("unknown emotion must be rejected");
         assert!(error.contains("unsupported emotion or gesture"));
+    }
+
+    #[test]
+    fn missing_emotion_and_gesture_default_gracefully() {
+        let response = parse_reply(r#"{"reply":"Hey there!","extra_meta":true}"#)
+            .expect("missing optional fields should default");
+        assert_eq!(response.reply, "Hey there!");
+        assert_eq!(response.emotion, "neutral");
+        assert_eq!(response.gesture, "idle");
+        assert!((response.intensity - 0.4).abs() < 0.001);
+    }
+
+    #[test]
+    fn falls_back_to_plain_text_and_strips_think_blocks() {
+        let plain = parse_reply("Hey! Ready to study?").expect("plain text should fall back");
+        assert_eq!(plain.reply, "Hey! Ready to study?");
+        assert_eq!(plain.emotion, "neutral");
+        assert_eq!(plain.gesture, "idle");
+
+        let thought =
+            parse_reply("<think>planning answer</think>\nAll set!").expect("think block stripped");
+        assert_eq!(thought.reply, "All set!");
+        assert_eq!(thought.emotion, "neutral");
     }
 
     #[test]

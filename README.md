@@ -2,6 +2,11 @@
 
 A lightweight Windows 11 desktop AI companion built with Tauri 2, Rust, and a vanilla JavaScript UI. Designed for low CPU/GPU overhead (great alongside fullscreen games like Valorant) with transparent desktop rendering, offline idle personality, multi-provider LLM fallback, and dual-engine neural TTS.
 
+## What's New in v0.4.0
+
+- **Tolerant LLM JSON Parser for Small Local Models (1B–2B Ollama):** `CompanionResponse` now defaults missing `emotion` (`"neutral"`), `gesture` (`"idle"`), and `intensity` (`0.4`), ignores extra unknown fields, strips `<think>...</think>` blocks, and gracefully falls back to plain-text replies when small local models omit or malform JSON.
+- **Local Ollama / `localhost` Tuning:** OpenAI-compatible profiles pointing to `127.0.0.1` / `localhost` now use a **120-second** HTTP request timeout and pass `"think": false` when `thinking_level` is empty or `"none"`.
+
 ## What's New in v0.3.0
 
 - **Separate Right-Click Menu Window:** Right-clicking the avatar now opens a dedicated fixed-size transparent menu popup (`224×416`) so resizing the avatar tiny never shrinks or clips the menu.
